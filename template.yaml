@@ -155,7 +155,7 @@ Resources:
     Properties:
       DBClusterIdentifier: !Sub ${AWS::StackName}-workforce-db
       Engine: aurora-postgresql
-      EngineVersion: '15.8'
+      EngineVersion: '15.17'
       EngineMode: provisioned
       DatabaseName: workforce_db
       MasterUsername: !Sub '{{resolve:secretsmanager:${WorkforceDBSecret}:SecretString:username}}'
