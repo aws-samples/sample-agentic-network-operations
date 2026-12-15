@@ -511,35 +511,6 @@ Resources:
         Environment: !Ref Environment
         Project: NorthWestEnglandElectricityNetwork
 
-  # Lambda function for parts inventory lookup
-  PartsInventoryFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      FunctionName: !Sub ${AWS::StackName}-parts-inventory-tool
-      Description: Check parts inventory availability - Used as a tool by AI Agents
-      CodeUri: src/lambda_parts_inventory_lookup/
-      Handler: lambda_handler.lambda_handler
-      Runtime: python3.13
-      Architectures:
-        - arm64
-      MemorySize: 256
-      Timeout: 10
-      Environment:
-        Variables:
-          LOG_LEVEL: INFO
-      Policies:
-        - Statement:
-            - Effect: Allow
-              Action:
-                - logs:CreateLogGroup
-                - logs:CreateLogStream
-                - logs:PutLogEvents
-              Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-parts-inventory:*'
-      Tags:
-        Name: !Sub ${AWS::StackName}-parts-inventory
-        Environment: !Ref Environment
-        Project: NorthWestEnglandElectricityNetwork
-
   # Dedicated access log bucket for Neptune import data.
   NeptuneDataAccessLogBucket:
     Type: AWS::S3::Bucket
@@ -837,15 +808,3 @@ Outputs:
     Value: !Ref WeatherForecastFunction
     Export:
       Name: !Sub ${AWS::StackName}-WeatherForecastFunctionName
-
-  PartsInventoryFunctionArn:
-    Description: ARN of the Parts Inventory Lambda function
-    Value: !GetAtt PartsInventoryFunction.Arn
-    Export:
-      Name: !Sub ${AWS::StackName}-PartsInventoryFunctionArn
-
-  PartsInventoryFunctionName:
-    Description: Name of the Parts Inventory Lambda function
-    Value: !Ref PartsInventoryFunction
-    Export:
-      Name: !Sub ${AWS::StackName}-PartsInventoryFunctionName
