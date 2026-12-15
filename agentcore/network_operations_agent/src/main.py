@@ -540,7 +540,7 @@ class NetworkOperationsAgent:
             self.model = BedrockModel(
                 model_id="global.anthropic.claude-sonnet-5-5",
                 region_name=config.aws_region,
-                temperature=0.3,
+                # Claude 5.x models reject the temperature parameter, so it is not set.
                 max_tokens=10000,
                 streaming=True  # Enable streaming for intermediate responses
             )
