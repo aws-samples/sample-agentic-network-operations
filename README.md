@@ -303,24 +303,6 @@ export AGENTCORE_GATEWAY_ENDPOINT=<gateway URL printed above>
 
 Each script creates its own execution roles. The Gateway role is named `NetOpsGatewayExecutionRole-<env>-<region>`, so deployments in different regions do not overwrite each other's permissions.
 
-## Teardown
-
-`teardown.py` deletes everything the steps above create, for one environment in one region. It needs only `boto3` and the credentials you deployed with.
-
-```bash
-# 1. See what would be deleted. Nothing is changed.
-python teardown.py --region us-east-1 --dry-run
-
-# 2. Delete it. You are asked to type the region to confirm (or pass --yes).
-python teardown.py --region us-east-1
-```
-
-It deletes, in order: the AgentCore runtimes, the Gateway with its targets, Cognito user pool and IAM role, the runtimes' ECR repositories, CodeBuild projects and IAM roles, the Neptune Analytics graph (deletion protection is switched off first, and no snapshot is taken), the SAM stack, and the resources the stack retains (both S3 buckets including all versions, and the KMS key, which AWS deletes after the minimum 7 day waiting period). The script can be run again if a step fails or times out.
-
-Options: `--stack-name` (default `nw-england-network`), `--graph-id` (default `$NEPTUNE_GRAPH_ID`, else a graph named `nw-england-electricity-network`), `--env prod` with `--force`, and `--delete-shared-gateway-role` for deployments made with older versions of the Gateway script.
-
-Not deleted, because other deployments may use them: the `aws-sam-cli-managed-default` stack (SAM's artifact bucket), the `BedrockAgentCoreGatewayStarterFullAccess` managed policy, and the AgentCore CodeBuild source bucket if it still holds other projects. Local files such as `.bedrock_agentcore.yaml` are also left in place.
-
 ## MCP Tools
 
 The project includes Lambda function tools for agent integration:
@@ -532,16 +514,23 @@ Neptune Analytics metrics in CloudWatch:
 - Query throughput
 - Error rates
 
-## Future Enhancements
+## Teardown
 
-- Time-series demand data
-- Weather data integration (using real North West England geography)
-- Network optimization algorithms
-- Visualization dashboard
-- Real-time monitoring via agent queries
-- Fault simulation
-- Load flow analysis
-- Integration with Bedrock AgentCore for specialized agents
+`teardown.py` deletes everything the steps above create, for one environment in one region. It needs only `boto3` and the credentials you deployed with.
+
+```bash
+# 1. See what would be deleted. Nothing is changed.
+python teardown.py --region us-east-1 --dry-run
+
+# 2. Delete it. You are asked to type the region to confirm (or pass --yes).
+python teardown.py --region us-east-1
+```
+
+It deletes, in order: the AgentCore runtimes, the Gateway with its targets, Cognito user pool and IAM role, the runtimes' ECR repositories, CodeBuild projects and IAM roles, the Neptune Analytics graph (deletion protection is switched off first, and no snapshot is taken), the SAM stack, and the resources the stack retains (both S3 buckets including all versions, and the KMS key, which AWS deletes after the minimum 7 day waiting period). The script can be run again if a step fails or times out.
+
+Options: `--stack-name` (default `nw-england-network`), `--graph-id` (default `$NEPTUNE_GRAPH_ID`, else a graph named `nw-england-electricity-network`), `--env prod` with `--force`, and `--delete-shared-gateway-role` for deployments made with older versions of the Gateway script.
+
+Not deleted, because other deployments may use them: the `aws-sam-cli-managed-default` stack (SAM's artifact bucket), the `BedrockAgentCoreGatewayStarterFullAccess` managed policy, and the AgentCore CodeBuild source bucket if it still holds other projects. Local files such as `.bedrock_agentcore.yaml` are also left in place.
 
 ## Support
 
