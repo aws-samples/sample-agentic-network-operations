@@ -466,9 +466,9 @@ export NEPTUNE_GRAPH_ID=<your-neptune-analytics-graph-id>
 ## Cost Estimate
 
 **Neptune Analytics** (Pay-per-query):
-- **Graph Storage**: $0.10/GB/month
-- **Query Compute**: $0.10 per million graph traversals
-- **S3 Storage**: $0.023/GB/month for CSV files
+- **Graph Storage**: ~$0.10/GB/month (~$1-5/month for this dataset)
+- **Query Compute**: ~$0.10 per million graph traversals
+- **S3 Storage**: ~$0.023/GB/month for CSV files (~$0.10/month)
 - **Data Transfer**: Minimal for demo usage
 
 **Estimated Monthly Cost**: ~$1-10/month depending on query volume
