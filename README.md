@@ -73,7 +73,7 @@ Note, the distribution network is entirely synthetic and is for demo'ing capabil
 Currently using: Claude Sonnet 5.5 (`global.anthropic.claude-sonnet-5-5`, set in `agentcore/network_operations_agent/src/main.py`)
 Lighter alternative: Claude Haiku 5.5 (`global.anthropic.claude-haiku-5-5`)
 
-The comparison below was first made with Sonnet 4.5 and Haiku 4.5, and Sonnet 5.5 gives the same answer. Claude 5.x models reject the `temperature` parameter, so the agent does not set it. Before changing the model, confirm the inference profile exists in your region with `aws bedrock list-inference-profiles --region <region>`.
+Claude 5.5 models reject the `temperature` parameter, so the agent does not set it. Before changing the model, confirm the inference profile exists in your region with `aws bedrock list-inference-profiles --region <region>`.
 
 Sonnet provides superior reasoning capabilities e.g. when prompted with "The Southport Primary and Wigan Primary primary substations have failed. Which primary substation should I backfeed from to get the most people on the PSR register back on supply?" Sonnet will realise that both substations can be backfed from a common alternative primary and recommend that thus getting the highest total PSR customers online, rather than taking the query at face value and recommending an alternative for Wigan only (with Wigan having the most PSR customers out of the two).
 
