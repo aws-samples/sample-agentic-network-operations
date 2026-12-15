@@ -218,7 +218,6 @@ def deploy_neptune_mcp_runtime(env: str, logger: logging.Logger) -> Dict[str, An
         )
         
         logger.info("✅ Runtime configuration completed")
-        grant_neptune_read_access(response.execution_role, logger)
         
         logger.info("Passing Neptune runtime configuration at launch")
         logger.info(f"  NEPTUNE_GRAPH_ID: {env_config['neptune_graph_id']}")
@@ -239,10 +238,12 @@ def deploy_neptune_mcp_runtime(env: str, logger: logging.Logger) -> Dict[str, An
         logger.info("✅ Launch initiated")
         logger.info(f"Agent ARN: {launch_result.agent_arn}")
         logger.info(f"Agent ID: {launch_result.agent_id}")
-        
-        logger.info("✅ Launch initiated")
-        logger.info(f"Agent ARN: {launch_result.agent_arn}")
-        logger.info(f"Agent ID: {launch_result.agent_id}")
+
+        # The execution role only exists once the runtime has been created.
+        runtime_role_arn = boto3.client(
+            "bedrock-agentcore-control", region_name=region
+        ).get_agent_runtime(agentRuntimeId=launch_result.agent_id)["roleArn"]
+        grant_neptune_read_access(runtime_role_arn, logger)
         
         # Wait for runtime to be ready
         logger.info("Checking runtime status...")

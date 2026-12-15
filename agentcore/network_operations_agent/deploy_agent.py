@@ -230,6 +230,12 @@ def validate_pyproject_toml(logger: logging.Logger) -> bool:
     return True
 
 
+def session_role_arn(region: str, agent_id: str) -> str:
+    """Return the execution role ARN of a deployed runtime."""
+    client = boto3.client("bedrock-agentcore-control", region_name=region)
+    return client.get_agent_runtime(agentRuntimeId=agent_id)["roleArn"]
+
+
 def configure_execution_role_permissions(
     env: str, region: str, logger: logging.Logger, role_name: str = None
 ) -> bool:
@@ -416,7 +422,7 @@ def deploy_network_operations_agent(env: str, logger: logging.Logger) -> Dict[st
             logger.info("=" * 60)
             logger.info("Configuring IAM Permissions")
             logger.info("=" * 60)
-            execution_role_arn = config_response.execution_role
+            execution_role_arn = session_role_arn(region, launch_result.agent_id)
             iam_success = configure_execution_role_permissions(
                 env,
                 region,
