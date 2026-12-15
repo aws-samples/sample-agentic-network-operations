@@ -48,35 +48,37 @@ except Exception as e:
     logger.error(f"Failed to import Neptune MCP server: {e}")
     raise
 
-# Configure for AgentCore compatibility
-# AgentCore requires stateless_http=True for proper operation
-logger.info("Configuring MCP server for AgentCore compatibility...")
-mcp.settings.stateless_http = True
-# AgentCore Runtime must reach the HTTP server inside the managed container.
-mcp.settings.host = "0.0.0.0"  # nosec B104
+# Configure for AgentCore compatibility.
+# MCP 2.x takes transport settings as run() arguments instead of mcp.settings.
+from mcp.server.transport_security import TransportSecuritySettings
+
 try:
-    mcp.settings.port = int(os.environ.get("MCP_PORT", "8000"))
+    port = int(os.environ.get("MCP_PORT", "8000"))
 except ValueError:
     logger.error("MCP_PORT must be an integer")
     sys.exit(1)
 
-if not 1 <= mcp.settings.port <= 65535:
+if not 1 <= port <= 65535:
     logger.error("MCP_PORT must be between 1 and 65535")
     sys.exit(1)
 
-# Disable DNS rebinding protection for AgentCore
-# AgentCore sends requests with internal AWS hostnames that need to be allowed
-mcp.settings.transport_security.enable_dns_rebinding_protection = False
+RUN_OPTIONS = {
+    # AgentCore requires a stateless streamable-http server.
+    "stateless_http": True,
+    # AgentCore Runtime must reach the HTTP server inside the managed container.
+    "host": "0.0.0.0",  # nosec B104
+    "port": port,
+    # AgentCore sends requests with internal AWS hostnames, so DNS rebinding
+    # protection must be off.
+    "transport_security": TransportSecuritySettings(enable_dns_rebinding_protection=False),
+}
 logger.info(
-    "MCP server settings: stateless_http=%s, host=%s, port=%s, "
-    "dns_rebinding_protection=%s",
-    mcp.settings.stateless_http,
-    mcp.settings.host,
-    mcp.settings.port,
-    mcp.settings.transport_security.enable_dns_rebinding_protection,
+    "MCP server settings: stateless_http=True, host=%s, port=%s, dns_rebinding_protection=False",
+    RUN_OPTIONS["host"],
+    port,
 )
 
 if __name__ == "__main__":
     # Run the MCP server with streamable-http transport for AgentCore
     logger.info("Starting MCP server with streamable-http transport...")
-    mcp.run(transport="streamable-http")
+    mcp.run(transport="streamable-http", **RUN_OPTIONS)
