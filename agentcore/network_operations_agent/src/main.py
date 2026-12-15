@@ -9,7 +9,7 @@ recommendations.
 
 ARCHITECTURE:
 - AgentCore Gateway: Network topology, customer data, and operational tools
-- Claude Sonnet 4.5: Complex agentic reasoning and query generation
+- Claude Sonnet 5.5: Complex agentic reasoning and query generation
 - OAuth 2.0: Client credentials flow for service authentication
 
 CAPABILITIES:
@@ -117,7 +117,7 @@ class AgentConfig:
         
         config = cls(
             environment=data['environment'],
-            aws_region=data['aws_region'],
+            aws_region=os.getenv('AWS_REGION') or data['aws_region'],
             agentcore_gateway=gateway_config,
             logging_level=data.get('logging', {}).get('level', 'INFO'),
             logging_format=data.get('logging', {}).get('format', 'json')
@@ -538,9 +538,9 @@ class NetworkOperationsAgent:
             # Create Bedrock model
             log.info("Step 4: Creating Bedrock model)...")
             self.model = BedrockModel(
-                model_id="global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                model_id="global.anthropic.claude-sonnet-5-5",
                 region_name=config.aws_region,
-                temperature=0.3,
+                # Claude 5.x models reject the temperature parameter, so it is not set.
                 max_tokens=10000,
                 streaming=True  # Enable streaming for intermediate responses
             )
@@ -641,7 +641,7 @@ def get_or_create_agent() -> NetworkOperationsAgent:
         log.info("🔄 First invocation - initializing agent...")
         
         # Determine config file based on region
-        env = 'prod' if REGION == 'us-west-2' else 'test'
+        env = os.getenv('NETOPS_ENV') or ('prod' if REGION == 'us-west-2' else 'test')
         config_path = f"config.{env}.json"
         
         # Check if config file exists in current directory

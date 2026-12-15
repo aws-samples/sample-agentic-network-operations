@@ -53,7 +53,7 @@ aws s3 ls s3://${BUCKET_NAME}/network/
    - **Description**: North West England electricity distribution network
    - **Provisioned memory**: Start with 128 GB (adjust based on needs)
    - **Replica count**: 0 (for development)
-   - **Public connectivity**: Disabled (recommended)
+   - **Public connectivity**: Enabled (required by the AgentCore runtime in PUBLIC network mode; access still needs IAM)
    - **VPC**: Select your VPC or use default
    - **Subnet group**: Select private subnets
    - **Security group**: Create or select one allowing port 8182
@@ -67,7 +67,7 @@ aws neptune-graph create-graph \
   --graph-name nw-england-electricity-network \
   --provisioned-memory 128 \
   --replica-count 0 \
-  --public-connectivity false \
+  --public-connectivity \
   --region us-east-1
 
 # Wait for graph to be available

@@ -195,7 +195,7 @@ def main() -> None:
     print("   This includes:")
     print("   - OAuth token acquisition for AgentCore Gateway")
     print("   - Gateway MCP client initialization and tool discovery")
-    print("   - Bedrock model setup (Claude Sonnet 4.5)")
+    print("   - Bedrock model setup (Claude Sonnet 5.5)")
     print("   ⏳ Please wait... (this may take 10-15 seconds)\n")
     sys.stdout.flush()
     

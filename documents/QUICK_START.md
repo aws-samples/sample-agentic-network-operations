@@ -13,7 +13,8 @@
 ```bash
 sam build
 sam deploy --guided
-# Accept defaults, note the bucket name and role ARN from outputs
+# Accept defaults. Enter a placeholder (e.g. pending) for NeptuneGraphId and update it after Step 4.
+# Note the bucket name and role ARN from outputs
 ```
 
 **Output**: S3 bucket and IAM role created
@@ -57,7 +58,7 @@ aws neptune-graph create-graph-using-import-task \
   --role-arn ${ROLE_ARN} \
   --min-provisioned-memory 32 \
   --max-provisioned-memory 32 \
-  --no-public-connectivity \
+  --public-connectivity \
   --deletion-protection \
   --region us-east-1 \
   --replica-count 0
@@ -72,9 +73,11 @@ aws neptune-graph get-import-task \
 
 ```
 
+**Note**: Public connectivity must be enabled: the Neptune MCP runtime runs in AgentCore's PUBLIC network mode and cannot reach a VPC-only graph. Every request is still authenticated with IAM (SigV4). To keep the graph private instead, deploy the runtime in VPC mode with a private graph endpoint.
+
 **Note**: The import task returns immediately with a task ID. The actual import takes 5-10 minutes. Graph status must be "AVAILABLE" before querying.
 
-For graph decommissioning, follow the approved data-retention and change-management process. The graph is created with deletion protection enabled.
+The graph is created with deletion protection enabled. `teardown.py` switches it off before deleting the graph.
 
 ### Step 5: Verify Graph Status
 
@@ -210,7 +213,9 @@ LIMIT 1
 
 ## Cost Management
 
-**Delete graph when done:**
+To remove the whole deployment (graph, stack, AgentCore resources), run `python teardown.py --region <region>`; see the README.
+
+**Delete only the graph:**
 ```bash
 aws neptune-graph delete-graph \
   --graph-identifier nw-england-electricity-distribution-network \
