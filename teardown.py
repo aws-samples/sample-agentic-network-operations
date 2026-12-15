@@ -186,7 +186,6 @@ class Teardown:
                 f"delete AgentCore runtime {name} ({runtime_id})",
                 lambda runtime_id=runtime_id: control.delete_agent_runtime(agentRuntimeId=runtime_id),
             )
-            self.run_log_group_delete(f"/aws/bedrock-agentcore/runtimes/{runtime_id}")
 
         for name, runtime_id in runtimes.items():
 
@@ -198,6 +197,11 @@ class Teardown:
                     return False
 
             self.wait_until_gone(f"runtime {name}", exists)
+
+        # Runtimes keep logging while they shut down, so remove their log groups
+        # only after they are gone. Matching by name also catches earlier runtimes.
+        for name in self.agent_names:
+            self.run_log_group_delete(f"/aws/bedrock-agentcore/runtimes/{name}-")
 
     def run_log_group_delete(self, prefix: str) -> None:
         """Delete every log group whose name starts with the prefix."""
@@ -316,6 +320,7 @@ class Teardown:
             except ClientError:
                 pass
             self.run(f"delete CodeBuild project {project}", lambda project=project: codebuild.delete_project(name=project))
+            self.run_log_group_delete(f"/aws/codebuild/{project}")
             self.run(
                 f"delete ECR repository {repo} (and its images)",
                 lambda repo=repo: ecr.delete_repository(repositoryName=repo, force=True),
