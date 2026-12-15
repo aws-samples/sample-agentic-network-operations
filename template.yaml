@@ -235,6 +235,14 @@ Resources:
                 Action:
                   - secretsmanager:GetSecretValue
                 Resource: !Ref WorkforceDBSecret
+              # The secret is encrypted with WorkforceDBKey, so reading it needs kms:Decrypt.
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: !GetAtt WorkforceDBKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub secretsmanager.${AWS::Region}.amazonaws.com
       Tags:
         - Key: Name
           Value: !Sub ${AWS::StackName}-workforce-router-role
@@ -294,6 +302,14 @@ Resources:
                 Action:
                   - secretsmanager:GetSecretValue
                 Resource: !Ref WorkforceDBSecret
+              # The secret is encrypted with WorkforceDBKey, so reading it needs kms:Decrypt.
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: !GetAtt WorkforceDBKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub secretsmanager.${AWS::Region}.amazonaws.com
       Tags:
         - Key: Name
           Value: !Sub ${AWS::StackName}-workforce-simulator-role
