@@ -70,8 +70,10 @@ Note, the distribution network is entirely synthetic and is for demo'ing capabil
 
 ### Model Choice
 
-Currently using: Claude Sonnet 4.5
-Have tried: Claude Haiku 4.5
+Currently using: Claude Sonnet 5.5 (`global.anthropic.claude-sonnet-5-5`, set in `agentcore/network_operations_agent/src/main.py`)
+Lighter alternative: Claude Haiku 5.5 (`global.anthropic.claude-haiku-5-5`)
+
+The comparison below was first made with Sonnet 4.5 and Haiku 4.5. Before changing the model, confirm the inference profile exists in your region with `aws bedrock list-inference-profiles --region <region>`.
 
 Sonnet provides superior reasoning capabilities e.g. when prompted with "The Southport Primary and Wigan Primary primary substations have failed. Which primary substation should I backfeed from to get the most people on the PSR register back on supply?" Sonnet will realise that both substations can be backfed from a common alternative primary and recommend that thus getting the highest total PSR customers online, rather than taking the query at face value and recommending an alternative for Wigan only (with Wigan having the most PSR customers out of the two).
 
@@ -188,12 +190,24 @@ Grid Supply Points: 3
 ### 1. Deploy Infrastructure
 
 ```bash
-# Deploy S3 bucket and IAM role
+# Deploy the Lambda tools, workforce database, S3 bucket and IAM role
 sam build
 sam deploy --guided
 
+# When prompted for NeptuneGraphId enter a placeholder such as "pending".
+# The graph does not exist yet. After step 4, set the real graph id with:
+#   sam deploy --parameter-overrides Environment=test NeptuneGraphId=<graph-id>
+
 # Note the outputs - you'll need the bucket name and role ARN
 ```
+
+To deploy to a region other than the default for the environment, pass `--region` to `sam deploy`, use that region in every `aws` command below, and set `NETOPS_REGION` before running the AgentCore deployment scripts:
+
+```bash
+export NETOPS_REGION=us-east-2
+```
+
+IAM role names include the stack name, so use a different `--stack-name` for each deployment in the same account.
 
 ### 2. Generate and Export Data
 
@@ -249,6 +263,47 @@ python src/query_examples.py \
 The caller needs `neptune-graph:ExecuteQuery` permission for the graph. The
 example script uses the Neptune Analytics API over AWS SDK authentication; it
 does not open a direct database connection.
+
+### 6. Deploy the AgentCore Runtime, Gateway and Agent
+
+Run these from the repository root, in this order. `NETOPS_REGION` is optional and defaults to us-east-1 (test) or us-west-2 (prod).
+
+```bash
+export NETOPS_REGION=us-east-1           # optional
+export NEPTUNE_GRAPH_ID=<graph-id>
+python agentcore/neptune_mcp_runtime/deploy_neptune_mcp_runtime.py --env test
+
+export NETOPS_TEST_NEPTUNE_MCP_RUNTIME_ARN=<runtime arn printed above>
+export NETOPS_TEST_PSR_LOOKUP_LAMBDA_ARN=<PSRLookupFunctionArn stack output>
+export NETOPS_TEST_WORKFORCE_ROUTER_LAMBDA_ARN=<WorkforceRouterFunctionArn stack output>
+export NETOPS_TEST_POSTCODE_TO_GEO_LAMBDA_ARN=<PostcodeToGeoFunctionArn stack output>
+export NETOPS_TEST_WEATHER_FORECAST_LAMBDA_ARN=<WeatherForecastFunctionArn stack output>
+python agentcore/deploy_agentcore_gateway.py --env test
+
+export AGENTCORE_GATEWAY_ID=<gateway id printed above>
+export AGENTCORE_GATEWAY_ENDPOINT=<gateway URL printed above>
+(cd agentcore/network_operations_agent && python deploy_agent.py --env test)
+```
+
+Each script creates its own execution roles. The Gateway role is named `NetOpsGatewayExecutionRole-<env>-<region>`, so deployments in different regions do not overwrite each other's permissions.
+
+## Teardown
+
+`teardown.py` deletes everything the steps above create, for one environment in one region. It needs only `boto3` and the credentials you deployed with.
+
+```bash
+# 1. See what would be deleted. Nothing is changed.
+python teardown.py --region us-east-1 --dry-run
+
+# 2. Delete it. You are asked to type the region to confirm (or pass --yes).
+python teardown.py --region us-east-1
+```
+
+It deletes, in order: the AgentCore runtimes, the Gateway with its targets, Cognito user pool and IAM role, the runtimes' ECR repositories, CodeBuild projects and IAM roles, the Neptune Analytics graph (deletion protection is switched off first, and no snapshot is taken), the SAM stack, and the resources the stack retains (both S3 buckets including all versions, and the KMS key, which AWS deletes after the minimum 7 day waiting period). The script can be run again if a step fails or times out.
+
+Options: `--stack-name` (default `nw-england-network`), `--graph-id` (default `$NEPTUNE_GRAPH_ID`, else a graph named `nw-england-electricity-network`), `--env prod` with `--force`, and `--delete-shared-gateway-role` for deployments made with older versions of the Gateway script.
+
+Not deleted, because other deployments may use them: the `aws-sam-cli-managed-default` stack (SAM's artifact bucket), the `BedrockAgentCoreGatewayStarterFullAccess` managed policy, and the AgentCore CodeBuild source bucket if it still holds other projects. Local files such as `.bedrock_agentcore.yaml` are also left in place.
 
 ## MCP Tools
 

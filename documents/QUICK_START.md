@@ -13,7 +13,8 @@
 ```bash
 sam build
 sam deploy --guided
-# Accept defaults, note the bucket name and role ARN from outputs
+# Accept defaults. Enter a placeholder (e.g. pending) for NeptuneGraphId and update it after Step 4.
+# Note the bucket name and role ARN from outputs
 ```
 
 **Output**: S3 bucket and IAM role created
@@ -210,7 +211,9 @@ LIMIT 1
 
 ## Cost Management
 
-**Delete graph when done:**
+To remove the whole deployment (graph, stack, AgentCore resources), run `python teardown.py --region <region>`; see the README.
+
+**Delete only the graph:**
 ```bash
 aws neptune-graph delete-graph \
   --graph-identifier nw-england-electricity-distribution-network \
