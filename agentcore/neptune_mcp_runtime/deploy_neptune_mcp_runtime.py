@@ -75,10 +75,28 @@ def get_environment_config(env: str) -> Dict[str, Any]:
             "NEPTUNE_GRAPH_ID must be set before deploying the Neptune MCP Runtime"
         )
 
-    return {
+    config = {
         **ENVIRONMENTS[env],
         "neptune_graph_id": graph_id,
     }
+    # Set NETOPS_REGION to deploy to a region other than the environment default.
+    if os.getenv("NETOPS_REGION"):
+        config["region"] = os.environ["NETOPS_REGION"]
+    return config
+
+
+def grant_neptune_read_access(role_arn: str, logger: logging.Logger) -> None:
+    """Attach read-only Neptune Analytics access to the runtime execution role.
+
+    The auto-created execution role has no Neptune Analytics permissions, so the
+    MCP server could not query the graph without this.
+    """
+    role_name = role_arn.rsplit("/", 1)[-1]
+    boto3.client("iam").attach_role_policy(
+        RoleName=role_name,
+        PolicyArn="arn:aws:iam::aws:policy/NeptuneGraphReadOnlyAccess",
+    )
+    logger.info(f"✅ Attached NeptuneGraphReadOnlyAccess to {role_name}")
 
 def setup_logging(verbose: bool = False) -> logging.Logger:
     """Set up logging configuration."""
@@ -200,6 +218,7 @@ def deploy_neptune_mcp_runtime(env: str, logger: logging.Logger) -> Dict[str, An
         )
         
         logger.info("✅ Runtime configuration completed")
+        grant_neptune_read_access(response.execution_role, logger)
         
         logger.info("Passing Neptune runtime configuration at launch")
         logger.info(f"  NEPTUNE_GRAPH_ID: {env_config['neptune_graph_id']}")

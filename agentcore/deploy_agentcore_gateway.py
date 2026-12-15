@@ -30,6 +30,9 @@ USAGE:
     # Deploy to test environment (us-east-1)
     python deploy_agentcore_gateway.py --env test
 
+    # Deploy to a different region (set the same NETOPS_REGION for every deploy script)
+    NETOPS_REGION=us-east-2 python deploy_agentcore_gateway.py --env test
+
     # Deploy to production environment (us-west-2)  
     python deploy_agentcore_gateway.py --env prod
 
@@ -75,6 +78,9 @@ import boto3
 from boto3.session import Session
 from botocore.exceptions import NoCredentialsError, ClientError, ProfileNotFound
 from bedrock_agentcore_starter_toolkit.operations.gateway.client import GatewayClient
+from bedrock_agentcore_starter_toolkit.operations.gateway.create_role import (
+    create_gateway_execution_role,
+)
 
 
 # Environment-specific AWS regions
@@ -122,8 +128,24 @@ def setup_logging(verbose: bool = False) -> logging.Logger:
 
 
 def get_region_for_environment(env: str) -> str:
-    """Get the AWS region for the specified environment."""
+    """Get the AWS region for the specified environment.
+
+    Set NETOPS_REGION to deploy to a region other than the environment default.
+    """
+    override = os.getenv("NETOPS_REGION")
+    if override:
+        return override
     return PROD_REGION if env == "prod" else TEST_REGION
+
+
+def get_gateway_role_name(env: str, region: str) -> str:
+    """Return the Gateway execution role name for one environment and region.
+
+    IAM roles are account-global. The toolkit default role name is shared by every
+    Gateway in the account, so a second deployment would overwrite the trust and
+    invocation policies of the first. A role per environment and region avoids that.
+    """
+    return f"NetOpsGatewayExecutionRole-{env}-{region}"
 
 
 def get_gateway_name(env: str) -> str:
@@ -1076,9 +1098,15 @@ def deploy_agentcore_gateway(env: str, force_recreate: bool, logger: logging.Log
             
             # Create the MCP Gateway
             logger.info("Creating MCP Gateway...")
+            role_arn = create_gateway_execution_role(
+                Session(region_name=region),
+                logger,
+                role_name=get_gateway_role_name(env, region),
+            )
+            logger.info(f"Using Gateway execution role: {role_arn}")
             gateway = gateway_client.create_mcp_gateway(
                 name=gateway_name,
-                role_arn=None,  # Auto-create execution role
+                role_arn=role_arn,
                 authorizer_config=cognito_response["authorizer_config"],
                 enable_semantic_search=True
             )

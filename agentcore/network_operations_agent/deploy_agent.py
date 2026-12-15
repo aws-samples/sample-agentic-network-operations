@@ -28,7 +28,7 @@ NOTE: ***IAM ROLE****
     - cognito-idp:DescribeUserPool
     - cognito-idp:DescribeUserPoolClient
     - bedrock-agentcore-control:GetGateway
-    - bedrock:InvokeModel (for Claude Sonnet 4.5)
+    - bedrock:InvokeModel (for Claude Sonnet 5.5)
 
 USAGE:
     # Deploy to test environment (us-east-1) - default
@@ -98,7 +98,13 @@ def setup_logging(verbose: bool = False) -> logging.Logger:
 
 
 def get_region_for_environment(env: str) -> str:
-    """Get the AWS region for the specified environment."""
+    """Get the AWS region for the specified environment.
+
+    Set NETOPS_REGION to deploy to a region other than the environment default.
+    """
+    override = os.getenv("NETOPS_REGION")
+    if override:
+        return override
     return PROD_REGION if env == "prod" else TEST_REGION
 
 
@@ -174,7 +180,7 @@ def validate_prerequisites(logger: logging.Logger, env: str) -> bool:
 
         # Validate region matches
         region = get_region_for_environment(env)
-        if config['aws_region'] != region:
+        if config['aws_region'] != region and not os.getenv("NETOPS_REGION"):
             logger.error(f"Configuration region '{config['aws_region']}' doesn't match expected region '{region}'")
             return False
 
@@ -224,7 +230,9 @@ def validate_pyproject_toml(logger: logging.Logger) -> bool:
     return True
 
 
-def configure_execution_role_permissions(env: str, region: str, logger: logging.Logger) -> bool:
+def configure_execution_role_permissions(
+    env: str, region: str, logger: logging.Logger, role_name: str = None
+) -> bool:
     """
     Configure IAM permissions for the agent execution role.
 
@@ -252,8 +260,8 @@ def configure_execution_role_permissions(env: str, region: str, logger: logging.
         sts_client = session.client('sts')
         account_id = sts_client.get_caller_identity()['Account']
 
-        # Construct execution role name (follows AgentCore SDK naming convention)
-        role_name = f"AmazonBedrockAgentCoreSDKRuntime-{region}-0f901c07f3"
+        if not role_name:
+            raise ValueError("The agent execution role name is required")
 
         # Get the gateway's Cognito user pool ID by calling GetGateway
         agentcore_client = session.client('bedrock-agentcore-control', region_name=region)
@@ -369,6 +377,9 @@ def deploy_network_operations_agent(env: str, logger: logging.Logger) -> Dict[st
             env_vars={
                 "AGENTCORE_GATEWAY_ID": gateway_config["gateway_id"],
                 "AGENTCORE_GATEWAY_ENDPOINT": gateway_config["endpoint"],
+                "NETOPS_ENV": env,
+                "AWS_REGION": region,
+                "AWS_DEFAULT_REGION": region,
             }
         )
 
@@ -405,7 +416,13 @@ def deploy_network_operations_agent(env: str, logger: logging.Logger) -> Dict[st
             logger.info("=" * 60)
             logger.info("Configuring IAM Permissions")
             logger.info("=" * 60)
-            iam_success = configure_execution_role_permissions(env, region, logger)
+            execution_role_arn = config_response.execution_role
+            iam_success = configure_execution_role_permissions(
+                env,
+                region,
+                logger,
+                role_name=execution_role_arn.rsplit("/", 1)[-1] if execution_role_arn else None,
+            )
             deployment_result["iam_configured"] = iam_success
 
             if not iam_success:
@@ -526,7 +543,7 @@ def main():
             logger.info("   The agent needs:")
             logger.info("   - cognito-idp:DescribeUserPoolClient")
             logger.info("   - bedrock-agentcore:GetGateway")
-            logger.info("   - bedrock:InvokeModel (for Claude Sonnet 4.5)")
+            logger.info("   - bedrock:InvokeModel (for Claude Sonnet 5.5)")
             logger.info("")
             logger.info("4. Update config file with agent ARN if needed for orchestration")
         else:
