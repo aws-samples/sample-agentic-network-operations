@@ -53,7 +53,19 @@ Note, the distribution network is entirely synthetic and is for demo'ing capabil
 
 ## Architecture
 
-![Architecture showing AgentCore Runtime and Gateway](AgenticNetworkOperations.png)
+![Architecture showing the Network Operations Agent on AgentCore Runtime calling its tools through AgentCore Gateway](AgenticNetworkOperations.png)
+
+The numbers in the diagram follow a request through the system:
+
+1. An operator asks a natural language question through the web UI or the AgentCore CLI, which invokes the Network Operations Agent on AgentCore Runtime.
+2. The agent uses Claude Sonnet 5.5 in Amazon Bedrock to understand the intent and decide which tools to call.
+3. The agent calls those tools through AgentCore Gateway, using an OAuth token from Amazon Cognito.
+4. The Gateway forwards each request to its target using the Gateway IAM role. Graph queries go to the Neptune MCP Server, which runs on its own AgentCore Runtime. Other requests go to the PSR lookup, workforce router, postcode, or weather forecast tool.
+5. The Neptune MCP Server runs the agent's openCypher queries against Neptune Analytics. The workforce router tool reads from Amazon Aurora, and the postcode and weather forecast tools call external APIs.
+
+The agent then reasons over the combined results to produce recommendations for the operator. Agent and Gateway logs, metrics, and traces go to Amazon CloudWatch.
+
+The editable source for the diagram is [documents/architecture.drawio](documents/architecture.drawio).
 
 ### Technology Stack
 
