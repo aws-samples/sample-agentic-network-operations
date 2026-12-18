@@ -205,7 +205,8 @@ Grid Supply Points: 3
 Everything is deployed with the AWS SAM CLI and the AWS CLI from the repository root. You need:
 
 - AWS CLI v2 and AWS SAM CLI, configured with credentials for the target account
-- Python 3.13 with `boto3`, and [uv](https://docs.astral.sh/uv/) (used to package the AgentCore runtimes)
+- Python 3.13 with `boto3` (`pip install -r requirements.txt`), and [uv](https://docs.astral.sh/uv/) (used to package the AgentCore runtimes)
+- A recent AWS CLI v2 release that includes the `bedrock-agentcore` commands (tested with 2.31)
 - Access to the Claude Sonnet 5.5 global inference profile (`global.anthropic.claude-sonnet-5-5`) in Amazon Bedrock
 
 The commands below use us-east-1. To use another Region, change `--region` (and `REGION`) in every command. Check that [AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-regions.html) and Neptune Analytics are available there.
@@ -225,8 +226,9 @@ The first deploy creates the Lambda tools, the Aurora workforce database, the S3
 
 ```bash
 sam build
-sam deploy --guided --region "$REGION" --stack-name "$STACK"
-# Accept the defaults. Leave NeptuneGraphId as "pending" and the code keys empty.
+sam deploy --region "$REGION" --stack-name "$STACK" \
+  --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM --resolve-s3 --no-confirm-changeset \
+  --parameter-overrides Environment=test
 ```
 
 IAM role names include the stack name, so use a different stack name for each deployment in the same account and Region.
@@ -291,9 +293,12 @@ Run it again after changing the agent or MCP server code; the keys change with t
 The second deploy adds the Amazon Cognito user pool, the Neptune MCP Server runtime, the AgentCore Gateway with its five targets, and the Network Operations Agent runtime:
 
 ```bash
-sam deploy --region "$REGION" --stack-name "$STACK" --no-confirm-changeset \
+sam deploy --region "$REGION" --stack-name "$STACK" \
+  --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM --resolve-s3 --no-confirm-changeset \
   --parameter-overrides Environment=test NeptuneGraphId="$NEPTUNE_GRAPH_ID" $CODE_KEYS
 ```
+
+Each deploy takes several minutes. The second one waits for both runtimes to become ready.
 
 ### 7. Ask the Agent a Question
 
@@ -308,13 +313,14 @@ aws bedrock-agentcore invoke-agent-runtime \
 cat response.txt
 ```
 
-The agent streams its progress, and the last event in `response.txt` holds the full answer. For a chat interface, run the local web UI in `src/frontend` with `AGENT_RUNTIME_ARN=$(stack_output AgentRuntimeArn)`.
+The agent streams its progress, and the last event in `response.txt` holds the full answer. For a chat interface, run the local web UI in `src/frontend` with `AWS_REGION="$REGION"` and `AGENT_RUNTIME_ARN="$(stack_output AgentRuntimeArn)"` set (see [src/frontend/README.md](src/frontend/README.md)).
 
 ### 8. Query the Graph Directly (optional)
 
 ```bash
 python src/query_examples.py \
   --graph-id "${NEPTUNE_GRAPH_ID}" \
+  --region "$REGION" \
   --query properties-by-city \
   --city Manchester
 ```

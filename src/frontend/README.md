@@ -11,25 +11,29 @@ A web interface for querying the Network Operations AgentCore agent with real-ti
 
 ## Setup
 
-1. Install dependencies:
-```bash
-uv pip install flask==3.1.3 boto3==1.43.54
-```
+1. Deploy the sample (see the Quick Start in the repository README).
 
 2. Ensure your AWS credentials are configured:
 ```bash
 aws configure
 ```
 
-3. Set the AWS region (defaults to us-east-1):
+3. Set the AWS Region of the deployment and the agent runtime ARN (the `AgentRuntimeArn` stack output):
 ```bash
 export AWS_REGION=us-east-1
+export AGENT_RUNTIME_ARN=$(aws cloudformation describe-stacks --region "$AWS_REGION" \
+  --stack-name nw-england-network \
+  --query "Stacks[0].Outputs[?OutputKey=='AgentRuntimeArn'].OutputValue" --output text)
 ```
+
+If `AGENT_RUNTIME_ARN` is not set, the app looks for a runtime named `netops_agent_*` in the Region.
 
 ## Running the Application
 
+From this directory:
+
 ```bash
-AWS_REGION=us-east-1 uv run python app.py
+uv run --with flask==3.1.3 --with boto3==1.43.54 python app.py
 ```
 
 The application will be available at: http://localhost:5000
