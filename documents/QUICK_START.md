@@ -13,7 +13,8 @@
 ```bash
 sam build
 sam deploy --guided
-# Accept defaults. Enter a placeholder (e.g. pending) for NeptuneGraphId and update it after Step 4.
+# Accept defaults. Leave NeptuneGraphId as "pending" for now.
+# To deploy the AgentCore agent as well, follow the Quick Start in the main README.
 # Note the bucket name and role ARN from outputs
 ```
 

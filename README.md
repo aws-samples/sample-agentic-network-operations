@@ -10,22 +10,25 @@ A comprehensive graph database model of a realistic UK electricity distribution 
 
 ![Example question](image.png)
 
-`agentcore invoke '{"prompt":"which primary substations are fed from the grid supply point in cumbria?"}'`
+After deploying (see [Quick Start](#quick-start)), send each question to the agent with the `invoke-agent-runtime` command shown in step 7.
+
+> "which primary substations are fed from the grid supply point in cumbria?"
+
 This demonstrates the agents ability to compose multiple cypher queries from a natural language prompt and to understand the network graph; the agent is not specialised in any way to this task and has no prior knowledge of the graph in the demo code.
 
-`agentcore invoke '{"prompt":"The Southport and Wigan primary substations have failed. Which primary substation should I backfeed from to get the most people on the PSR register back on supply?"}'`
+> "The Southport and Wigan primary substations have failed. Which primary substation should I backfeed from to get the most people on the PSR register back on supply?"
 
 This demonstrates the agent's ability to use multiple tools, compose complex cypher queries to traverse the network graph and determine the numbers of properties affected, correlate this to data in the PSR register and make intelligent decisions about how to resolve the problem; in this instance it will typically realise that both substations can be backfed rather than answering the question as posed.
 
-`agentcore invoke '{"prompt":"there is a transformer fault at the Wigan primary substation, who do I have available to fix it?"}'`
+> "there is a transformer fault at the Wigan primary substation, who do I have available to fix it?"
 
 This shows the ability to select the appropriate tool and map natural language to available skills
 
-`agentcore invoke '{"prompt":"Is there any heavy rainfall due in the Warrington area over the next week?"}'`
+> "Is there any heavy rainfall due in the Warrington area over the next week?"
 
 This shows the agent's ability to use multiple tools to translate a place name into a geolocation and look at the weather forecast for that area to see if weather conditions will pose a challenge to network operations or engineer dispatch activities.
 
-`agentcore invoke '{"prompt":"Will next week's weather forecast impact any substations in the North West?"}'`
+> "Will next week's weather forecast impact any substations in the North West?"
 
 This shows the agent's ability to chain together multiple tools to look at the netowork topology to find substations in a given area and check the weather at a representative sample of locations.
 
@@ -57,7 +60,7 @@ Note, the distribution network is entirely synthetic and is for demo'ing capabil
 
 The numbers in the diagram follow a request through the system:
 
-1. An operator asks a natural language question through the web UI or the AgentCore CLI, which invokes the Network Operations Agent on AgentCore Runtime.
+1. An operator asks a natural language question through the web UI or the AWS CLI, which invokes the Network Operations Agent on AgentCore Runtime.
 2. The agent uses Claude Sonnet 5.5 in Amazon Bedrock to understand the intent and decide which tools to call.
 3. The agent calls those tools through AgentCore Gateway, using an OAuth token from Amazon Cognito.
 4. The Gateway forwards each request to its target using the Gateway IAM role. Graph queries go to the Neptune MCP Server, which runs on its own AgentCore Runtime. Other requests go to the PSR lookup, workforce router, postcode, or weather forecast tool.
@@ -72,7 +75,7 @@ The editable source for the diagram is [documents/architecture.drawio](documents
 - **Database**: Amazon Neptune Analytics (Serverless Graph Analytics)
 - **Query Language**: openCypher (for AI agent queries and analytics)
 - **Data Format**: CSV (nodes and edges)
-- **Infrastructure**: AWS CLI / Console (no cluster management required)
+- **Infrastructure**: AWS SAM template (AgentCore Runtime, Gateway, Cognito, Lambda, Aurora, S3, IAM) and the AWS CLI for the graph import
 - **Region**: us-east-1 (Development/Test)
 - **Python**: 3.13 virtual environment
 
@@ -199,91 +202,148 @@ Grid Supply Points: 3
 
 ## Quick Start
 
-### 1. Deploy Infrastructure
+Everything is deployed with the AWS SAM CLI and the AWS CLI from the repository root.
+
+### Setup
+
+Install these tools first. The versions are the ones this guide was tested with; older versions may lack commands or options the steps use.
+
+| Tool | Version | Used for |
+|---|---|---|
+| [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) | 2.31.14 or later | Graph import, stack outputs, and `aws bedrock-agentcore invoke-agent-runtime` (older releases don't have the `bedrock-agentcore` commands) |
+| [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html) | 1.144.0 or later | Building and deploying `template.yaml` |
+| [Python](https://www.python.org/downloads/) | 3.13 | The setup and teardown scripts, and `sam build` for the Python 3.13 Lambda functions |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) | 0.10.6 or later | Packaging the AgentCore runtimes for Linux ARM64 |
+
+Check the installed versions, then install the Python dependency (`boto3`) for the scripts:
 
 ```bash
-# Deploy the Lambda tools, workforce database, S3 bucket and IAM role
-sam build
-sam deploy --guided
+aws --version
+sam --version
+python3 --version
+uv --version
 
-# When prompted for NeptuneGraphId enter a placeholder such as "pending".
-# The graph does not exist yet. After step 4, set the real graph id with:
-#   sam deploy --parameter-overrides Environment=test NeptuneGraphId=<graph-id>
-
-# Note the outputs - you'll need the bucket name and role ARN
-```
-
-To deploy to a region other than the default for the environment, pass `--region` to `sam deploy`, use that region in every `aws` command below, and set `NETOPS_REGION` before running the AgentCore deployment scripts:
-
-```bash
-export NETOPS_REGION=us-east-2
-```
-
-IAM role names include the stack name, so use a different `--stack-name` for each deployment in the same account.
-
-### 2. Generate and Export Data
-
-```bash
-# Activate Python environment
+python3 -m venv .venv
 source .venv/bin/activate
+pip install -r requirements.txt
+```
 
-# Generate mock network data
+Configure AWS credentials for the target account (for example with `aws configure`), and confirm that the account can use the Claude Sonnet 5.5 global inference profile (`global.anthropic.claude-sonnet-5-5`) in Amazon Bedrock. Accounts using Anthropic models for the first time may need to submit use case details in the Amazon Bedrock console.
+
+Run the remaining steps from the repository root with the virtual environment active.
+
+The commands below use us-east-1. To use another Region, change `--region` (and `REGION`) in every command. Check that [AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-regions.html) and Neptune Analytics are available there.
+
+```bash
+export REGION=us-east-1
+export STACK=nw-england-network
+stack_output() {
+  aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+}
+```
+
+### 1. Deploy the Data Infrastructure
+
+The first deploy creates the Lambda tools, the Aurora workforce database, the S3 bucket for the graph data, and the Neptune Analytics import role. The AgentCore resources are skipped until the graph exists (step 5).
+
+```bash
+sam build
+sam deploy --region "$REGION" --stack-name "$STACK" \
+  --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM --resolve-s3 --no-confirm-changeset \
+  --parameter-overrides Environment=test
+```
+
+IAM role names include the stack name, so use a different stack name for each deployment in the same account and Region.
+
+### 2. Generate and Export Data (optional)
+
+The repository already includes the CSV files in `neptune_csv/`. To regenerate them:
+
+```bash
 python src/generate_network_data.py
-
-# Export to Neptune Analytics CSV format
 python src/export_network_to_csv.py --input network_data.json --output-dir neptune_csv
 ```
 
-### 3. Upload to S3
+### 3. Create the Neptune Analytics Graph
 
 ```bash
-# Use the command from SAM outputs, or:
-aws s3 sync neptune_csv/ s3://YOUR-BUCKET-NAME/network/ --region us-east-1
-```
+aws s3 sync neptune_csv/ "s3://$(stack_output NeptuneDataBucketName)/network/" --region "$REGION"
 
-### 4. Create Neptune Analytics Graph
-
-```bash
-# Create the graph and import the data in one step (use role ARN from SAM outputs).
-# This takes 5-10 minutes; poll with: aws neptune-graph get-import-task --task-identifier <taskId>
+# Create the graph and import the data in one step. This takes 5-10 minutes.
 aws neptune-graph create-graph-using-import-task \
   --graph-name nw-england-electricity-network \
-  --source s3://YOUR-BUCKET-NAME/network/ \
+  --source "s3://$(stack_output NeptuneDataBucketName)/network/" \
   --format CSV \
-  --role-arn YOUR-ROLE-ARN \
+  --role-arn "$(stack_output NeptuneAnalyticsImportRoleArn)" \
   --min-provisioned-memory 32 \
   --max-provisioned-memory 32 \
   --public-connectivity \
   --deletion-protection \
   --replica-count 0 \
-  --region us-east-1
+  --region "$REGION"
 
-# Point the Lambda tools at the new graph
-sam deploy --parameter-overrides Environment=test NeptuneGraphId=<graph-id>
+export NEPTUNE_GRAPH_ID=<graphId from the output>
+aws neptune-graph get-import-task --task-identifier <taskId from the output> --region "$REGION" --query status
 ```
 
-Public connectivity is required: the Neptune MCP runtime runs in AgentCore's PUBLIC network mode and cannot reach a VPC-only graph. Every request is still authenticated with IAM (SigV4).
+Wait until the import task reports `SUCCEEDED`. Public connectivity is required: the Neptune MCP Server runtime runs in AgentCore's PUBLIC network mode and cannot reach a VPC-only graph. Every request is still authenticated with IAM (SigV4).
 
-### 4b. Initialise the Workforce Database
+### 4. Initialise the Workforce Database
 
 The workforce tool returns "database unavailable" until the Aurora database has its schema and sample engineers:
 
 ```bash
 python src/workforce_db/init_aurora_db.py \
-  --cluster-arn <WorkforceDBClusterArn stack output> \
-  --secret-arn <WorkforceDBSecretArn stack output> \
-  --region us-east-1
+  --cluster-arn "$(stack_output WorkforceDBClusterArn)" \
+  --secret-arn "$(stack_output WorkforceDBSecretArn)" \
+  --region "$REGION"
 ```
 
-### 5. Query the Network
+### 5. Package the AgentCore Runtimes
+
+AgentCore Runtime runs Python code from a .zip in Amazon S3. This script installs each runtime's dependencies for Linux ARM64, zips them with the code, uploads both packages to the data bucket, and prints the template parameters that point at them:
 
 ```bash
-# Set this to the graph identifier returned by create-graph-using-import-task.
-export NEPTUNE_GRAPH_ID="<your-neptune-graph-id>"
+CODE_KEYS=$(python agentcore/package_runtimes.py --region "$REGION" --stack-name "$STACK")
+echo "$CODE_KEYS"   # AgentCodeKey=runtimes/agent/<hash>.zip McpServerCodeKey=runtimes/neptune-mcp/<hash>.zip
+```
 
-# Run a named, parameterized openCypher example.
+Run it again after changing the agent or MCP server code; the keys change with the code, so the next deploy updates the runtimes.
+
+### 6. Deploy the AgentCore Layer
+
+The second deploy adds the Amazon Cognito user pool, the Neptune MCP Server runtime, the AgentCore Gateway with its five targets, and the Network Operations Agent runtime:
+
+```bash
+sam deploy --region "$REGION" --stack-name "$STACK" \
+  --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM --resolve-s3 --no-confirm-changeset \
+  --parameter-overrides Environment=test NeptuneGraphId="$NEPTUNE_GRAPH_ID" $CODE_KEYS
+```
+
+Each deploy takes several minutes. The second one waits for both runtimes to become ready.
+
+### 7. Ask the Agent a Question
+
+```bash
+aws bedrock-agentcore invoke-agent-runtime \
+  --region "$REGION" \
+  --agent-runtime-arn "$(stack_output AgentRuntimeArn)" \
+  --runtime-session-id "$(uuidgen)-netops-session" \
+  --cli-binary-format raw-in-base64-out \
+  --payload '{"prompt":"Which primary substations are fed from the grid supply point in Cumbria?"}' \
+  response.txt
+cat response.txt
+```
+
+The agent streams its progress, and the last event in `response.txt` holds the full answer. For a chat interface, run the local web UI in `src/frontend` with `AWS_REGION="$REGION"` and `AGENT_RUNTIME_ARN="$(stack_output AgentRuntimeArn)"` set (see [src/frontend/README.md](src/frontend/README.md)).
+
+### 8. Query the Graph Directly (optional)
+
+```bash
 python src/query_examples.py \
   --graph-id "${NEPTUNE_GRAPH_ID}" \
+  --region "$REGION" \
   --query properties-by-city \
   --city Manchester
 ```
@@ -291,29 +351,6 @@ python src/query_examples.py \
 The caller needs `neptune-graph:ExecuteQuery` permission for the graph. The
 example script uses the Neptune Analytics API over AWS SDK authentication; it
 does not open a direct database connection.
-
-### 6. Deploy the AgentCore Runtime, Gateway and Agent
-
-Run these from the repository root, in this order. `NETOPS_REGION` is optional and defaults to us-east-1 (test) or us-west-2 (prod).
-
-```bash
-export NETOPS_REGION=us-east-1           # optional
-export NEPTUNE_GRAPH_ID=<graph-id>
-python agentcore/neptune_mcp_runtime/deploy_neptune_mcp_runtime.py --env test
-
-export NETOPS_TEST_NEPTUNE_MCP_RUNTIME_ARN=<runtime arn printed above>
-export NETOPS_TEST_PSR_LOOKUP_LAMBDA_ARN=<PSRLookupFunctionArn stack output>
-export NETOPS_TEST_WORKFORCE_ROUTER_LAMBDA_ARN=<WorkforceRouterFunctionArn stack output>
-export NETOPS_TEST_POSTCODE_TO_GEO_LAMBDA_ARN=<PostcodeToGeoFunctionArn stack output>
-export NETOPS_TEST_WEATHER_FORECAST_LAMBDA_ARN=<WeatherForecastFunctionArn stack output>
-python agentcore/deploy_agentcore_gateway.py --env test
-
-export AGENTCORE_GATEWAY_ID=<gateway id printed above>
-export AGENTCORE_GATEWAY_ENDPOINT=<gateway URL printed above>
-(cd agentcore/network_operations_agent && python deploy_agent.py --env test)
-```
-
-Each script creates its own execution roles. The Gateway role is named `NetOpsGatewayExecutionRole-<env>-<region>`, so deployments in different regions do not overwrite each other's permissions.
 
 ## MCP Tools
 
@@ -538,11 +575,13 @@ python teardown.py --region us-east-1 --dry-run
 python teardown.py --region us-east-1
 ```
 
-It deletes, in order: the AgentCore runtimes, the Gateway with its targets, Cognito user pool and IAM role, the runtimes' ECR repositories, CodeBuild projects and IAM roles, the Neptune Analytics graph (deletion protection is switched off first, and no snapshot is taken), the SAM stack, and the resources the stack retains (both S3 buckets including all versions, and the KMS key, which AWS deletes after the minimum 7 day waiting period). The script can be run again if a step fails or times out.
+It deletes, in order: the Neptune Analytics graph (deletion protection is switched off first, and no snapshot is taken), the SAM stack (which removes the AgentCore runtimes, Gateway, Cognito user pool, Lambda functions, workforce database and IAM roles), and the resources the stack retains: both S3 buckets including all versions and the packaged runtime code, the KMS key, which AWS deletes after the minimum 7 day waiting period, and the Lambda and AgentCore runtime log groups. The script can be run again if a step fails or times out.
 
-Options: `--stack-name` (default `nw-england-network`), `--graph-id` (default `$NEPTUNE_GRAPH_ID`, else a graph named `nw-england-electricity-network`), `--env prod` with `--force`, and `--delete-shared-gateway-role` for deployments made with older versions of the Gateway script.
+Options: `--stack-name` (default `nw-england-network`), `--graph-id` (default `$NEPTUNE_GRAPH_ID`, else a graph named `nw-england-electricity-network`), and `--env prod` with `--force`.
 
-Not deleted, because other deployments may use them: the `aws-sam-cli-managed-default` stack (SAM's artifact bucket), the `BedrockAgentCoreGatewayStarterFullAccess` managed policy, and the AgentCore CodeBuild source bucket if it still holds other projects. Local files such as `.bedrock_agentcore.yaml` are also left in place.
+Earlier versions of this sample deployed the AgentCore resources with the AgentCore starter toolkit instead of the SAM template. To remove a deployment made that way, add `--legacy-toolkit`, which also deletes the runtimes, Gateway, Cognito user pool, ECR repositories, CodeBuild projects and IAM roles those scripts created.
+
+Not deleted, because other deployments may use them: the `aws-sam-cli-managed-default` stack, which holds SAM's artifact bucket.
 
 ## Support
 
