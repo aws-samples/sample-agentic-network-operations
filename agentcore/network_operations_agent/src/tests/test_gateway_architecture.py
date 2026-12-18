@@ -1,19 +1,16 @@
-"""Regression tests for the Gateway-only agent architecture."""
+"""Regression tests for the Gateway-only agent architecture and its SAM template."""
 
 import importlib.util
-import logging
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from botocore.session import get_session
-from botocore.validate import ParamValidator
+import yaml
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 AGENT_MAIN_PATH = REPOSITORY_ROOT / "agentcore/network_operations_agent/src/main.py"
-GATEWAY_DEPLOY_PATH = REPOSITORY_ROOT / "agentcore/deploy_agentcore_gateway.py"
+TEMPLATE_PATH = REPOSITORY_ROOT / "template.yaml"
 
 
 def load_module(name: str, path: Path):
@@ -25,8 +22,28 @@ def load_module(name: str, path: Path):
     return module
 
 
+class _TemplateLoader(yaml.SafeLoader):
+    """YAML loader that keeps CloudFormation intrinsic functions as plain data."""
+
+
+def _intrinsic(loader, tag_suffix, node):
+    name = "Ref" if tag_suffix == "Ref" else f"Fn::{tag_suffix}"
+    if isinstance(node, yaml.ScalarNode):
+        value = loader.construct_scalar(node)
+        if tag_suffix == "GetAtt":
+            value = value.split(".", 1)
+    elif isinstance(node, yaml.SequenceNode):
+        value = loader.construct_sequence(node, deep=True)
+    else:
+        value = loader.construct_mapping(node, deep=True)
+    return {name: value}
+
+
+_TemplateLoader.add_multi_constructor("!", _intrinsic)
+
 agent_main = load_module("network_operations_agent_main", AGENT_MAIN_PATH)
-gateway_deploy = load_module("network_operations_gateway_deploy", GATEWAY_DEPLOY_PATH)
+TEMPLATE = yaml.load(TEMPLATE_PATH.read_text(), Loader=_TemplateLoader)
+RESOURCES = TEMPLATE["Resources"]
 
 
 def configure_deployment_environment(monkeypatch):
@@ -34,10 +51,6 @@ def configure_deployment_environment(monkeypatch):
     monkeypatch.setenv(
         "AGENTCORE_GATEWAY_ENDPOINT",
         "https://netops-gateway-test.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp",
-    )
-    monkeypatch.setenv(
-        "NETOPS_TEST_NEPTUNE_MCP_RUNTIME_ARN",
-        "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/neptune-test",
     )
 
 
@@ -78,66 +91,69 @@ def test_network_agent_discovers_tools_from_gateway_only(monkeypatch):
     assert strands_agent.call_args.kwargs["tools"] == gateway_tools.get_tools.return_value
 
 
-def test_neptune_runtime_target_uses_gateway_iam_and_sessions(monkeypatch):
-    configure_deployment_environment(monkeypatch)
-    target = gateway_deploy.get_neptune_mcp_target_configuration("test", "us-east-1")
-    runtime_arn = gateway_deploy.get_neptune_mcp_runtime_configuration("test")["arn"]
-    endpoint = target["targetConfiguration"]["mcp"]["mcpServer"]["endpoint"]
+def test_neptune_runtime_target_uses_gateway_iam_and_sessions():
+    target = RESOURCES["NeptuneMcpGatewayTarget"]["Properties"]
+    endpoint_template = target["TargetConfiguration"]["Mcp"]["McpServer"]["Endpoint"]["Fn::Sub"][0]
 
-    assert target["name"] == "NeptuneMCPRuntimeTarget"
-    assert "arn%3Aaws%3Abedrock-agentcore" in endpoint
-    assert endpoint.endswith("qualifier=DEFAULT")
-    assert runtime_arn not in endpoint
-    assert target["credentialProviderConfigurations"] == [
+    assert target["Name"] == "NeptuneMCPRuntimeTarget"
+    # The runtime ARN must be URL-encoded in the invocation endpoint.
+    assert "/runtimes/arn%3A" in endpoint_template
+    assert "%3Aruntime%2F${RuntimeId}" in endpoint_template
+    assert endpoint_template.endswith("/invocations?qualifier=DEFAULT")
+    assert target["CredentialProviderConfigurations"] == [
         {
-            "credentialProviderType": "GATEWAY_IAM_ROLE",
-            "credentialProvider": {
-                "iamCredentialProvider": {
-                    "service": "bedrock-agentcore",
-                    "region": "us-east-1",
+            "CredentialProviderType": "GATEWAY_IAM_ROLE",
+            "CredentialProvider": {
+                "IamCredentialProvider": {
+                    "Service": "bedrock-agentcore",
+                    "Region": {"Ref": "AWS::Region"},
                 }
             },
         }
     ]
-    assert target["metadataConfiguration"] == {
-        "allowedRequestHeaders": ["Mcp-Session-Id"],
-        "allowedResponseHeaders": ["Mcp-Session-Id"],
+    assert target["MetadataConfiguration"] == {
+        "AllowedRequestHeaders": ["Mcp-Session-Id"],
+        "AllowedResponseHeaders": ["Mcp-Session-Id"],
     }
 
-    request = {
-        "gatewayIdentifier": "gateway-123",
-        "name": target["name"],
-        "description": target["description"],
-        "targetConfiguration": target["targetConfiguration"],
-        "credentialProviderConfigurations": target["credentialProviderConfigurations"],
-        "metadataConfiguration": target["metadataConfiguration"],
+
+def test_gateway_role_can_only_invoke_its_targets():
+    statements = RESOURCES["GatewayRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    actions = {statement["Action"] for statement in statements}
+
+    assert actions == {"lambda:InvokeFunction", "bedrock-agentcore:InvokeAgentRuntime"}
+    lambda_resources = next(s["Resource"] for s in statements if s["Action"] == "lambda:InvokeFunction")
+    assert {r["Fn::GetAtt"][0] for r in lambda_resources} == {
+        "PSRLookupFunction",
+        "WorkforceRouterFunction",
+        "PostcodeToGeoFunction",
+        "WeatherForecastFunction",
     }
-    service_model = get_session().get_service_model("bedrock-agentcore-control")
-    validation_report = ParamValidator().validate(
-        request,
-        service_model.operation_model("CreateGatewayTarget").input_shape,
-    ).generate_report()
-    assert not validation_report, validation_report
 
 
-def test_existing_neptune_runtime_target_is_updated(monkeypatch):
-    configure_deployment_environment(monkeypatch)
-    target = gateway_deploy.get_neptune_mcp_target_configuration("test", "us-east-1")
-    control_client = Mock()
-    control_client.list_gateway_targets.return_value = {
-        "items": [{"name": target["name"], "targetId": "target-123"}]
+def test_every_lambda_tool_is_a_gateway_target():
+    targets = {
+        resource["Properties"]["TargetConfiguration"]["Mcp"]["Lambda"]["LambdaArn"]["Fn::GetAtt"][0]
+        for resource in RESOURCES.values()
+        if resource["Type"] == "AWS::BedrockAgentCore::GatewayTarget"
+        and "Lambda" in resource["Properties"]["TargetConfiguration"]["Mcp"]
     }
-    control_client.get_gateway_target.return_value = {"status": "READY"}
-    gateway_client = SimpleNamespace(client=control_client)
+    assert targets == {"PSRLookupFunction", "WorkforceRouterFunction", "PostcodeToGeoFunction", "WeatherForecastFunction"}
 
-    configured = gateway_deploy.create_or_update_neptune_mcp_target(
-        {"gatewayId": "gateway-123"},
-        target,
-        gateway_client,
-        logging.getLogger(__name__),
-    )
 
-    assert configured is True
-    control_client.update_gateway_target.assert_called_once()
-    assert control_client.update_gateway_target.call_args.kwargs["targetId"] == "target-123"
-    control_client.create_gateway_target.assert_not_called()
+def test_agent_model_permission_matches_agent_model():
+    model_id = "global.anthropic.claude-sonnet-5-5"
+    assert f'model_id="{model_id}"' in AGENT_MAIN_PATH.read_text()
+    assert TEMPLATE["Parameters"]["ModelInferenceProfileId"]["Default"] == model_id
+
+
+def test_gateway_uses_cognito_client_credentials():
+    gateway = RESOURCES["Gateway"]["Properties"]
+    client = RESOURCES["GatewayUserPoolClient"]["Properties"]
+
+    assert gateway["AuthorizerType"] == "CUSTOM_JWT"
+    assert gateway["AuthorizerConfiguration"]["CustomJWTAuthorizer"]["AllowedClients"] == [
+        {"Ref": "GatewayUserPoolClient"}
+    ]
+    assert client["AllowedOAuthFlows"] == ["client_credentials"]
+    assert client["GenerateSecret"] is True

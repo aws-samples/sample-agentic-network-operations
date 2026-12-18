@@ -15,8 +15,17 @@ agent_core_control_client = boto3.client(
     region_name=REGION,
 )
 
+AGENT_RUNTIME_NAMES = ("netops_agent", "network_operations_agent")
+
+
 def get_agent_arn():
-    """Get the Network Operations agent ARN"""
+    """Get the Network Operations agent ARN.
+
+    Uses AGENT_RUNTIME_ARN (the AgentRuntimeArn stack output) when set, otherwise
+    looks the runtime up by name.
+    """
+    if os.environ.get('AGENT_RUNTIME_ARN'):
+        return os.environ['AGENT_RUNTIME_ARN']
     try:
         next_token = None
         while True:
@@ -29,7 +38,7 @@ def get_agent_arn():
             )
             for runtime in response.get('agentRuntimes', []):
                 arn = runtime.get('agentRuntimeArn', '')
-                if 'network_operations_agent' in arn.lower():
+                if any(name in arn.lower() for name in AGENT_RUNTIME_NAMES):
                     return arn
 
             next_token = response.get('nextToken')

@@ -16,11 +16,21 @@ By combining the Gateway tools, the agent can:
 - Recommend optimal backfeed strategies
 - Analyze multi-substation failure scenarios
 
+## Deployment
+
+The agent is deployed by the SAM template in the repository root, not from this directory. `agentcore/package_runtimes.py` exports the locked dependencies from `uv.lock`, installs them for Linux ARM64 (Python 3.13), zips them with `src/main.py` and the config files, and uploads the package. `sam deploy` then creates the `AgentRuntime` resource (named `netops_agent_<env>`) and passes it the Gateway ID and endpoint as environment variables. See the Quick Start in the [repository README](../../README.md).
+
+The runtime starts with `opentelemetry-instrument main.py`, so traces and metrics appear in AgentCore Observability.
+
 ## Local testing
 
-agentcore dev
+With a deployed Gateway, run the agent locally against it:
 
-agentcore invoke --dev '{"prompt":"The Southport and Wigan primary substations have failed. Which primary substation should I backfeed from to get the most people on the PSR register back on supply?"}'
+```bash
+export AGENTCORE_GATEWAY_ID=<GatewayId stack output>
+export AGENTCORE_GATEWAY_ENDPOINT=<GatewayUrl stack output>
+uv run python test_local.py
+```
 
 ## Project Structure
 
@@ -38,8 +48,10 @@ agentcore/network_operations_agent/
 
 The agent uses JSON configuration files for environment-specific settings:
 
-- `config.test.json`: Test environment (us-east-1, INFO logging)
-- `config.prod.json`: Production environment (us-west-2, INFO logging)
+- `config.test.json`: Test environment (INFO logging)
+- `config.prod.json`: Production environment (INFO logging)
+
+The deployed runtime selects the file from its `NETOPS_ENV` environment variable and uses the Region it runs in.
 
 ### Configuration Format
 
@@ -65,8 +77,7 @@ The agent uses JSON configuration files for environment-specific settings:
 - `endpoint`: Gateway MCP endpoint URL - the `resourceUrl` from the gateway (must be HTTPS)
   - Format: `https://{gateway-id}.gateway.bedrock-agentcore.{region}.amazonaws.com/mcp`
 
-Set these values at deployment time rather than committing a Gateway identifier
-or endpoint:
+The SAM template sets these on the deployed runtime. To run the agent locally, set them yourself:
 
 ```bash
 export AGENTCORE_GATEWAY_ID="your-gateway-id"
@@ -111,9 +122,9 @@ The configuration loader performs comprehensive validation:
 
 ## Next Steps
 
-1. Deploy or update the Gateway after deploying the Neptune MCP Runtime.
-2. Set the Gateway environment variables and deploy the Network Operations Agent.
-3. Confirm the Gateway discovers the expected Neptune and Lambda tools.
+1. Deploy the sample with the SAM template (see the repository README).
+2. Ask the agent a question with `aws bedrock-agentcore invoke-agent-runtime`.
+3. Inspect its tool calls in AgentCore Observability in the CloudWatch console.
 
 ## Demonstration Data
 

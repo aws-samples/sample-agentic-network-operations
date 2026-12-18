@@ -1,10 +1,10 @@
-# Neptune MCP Runtime Deployment
+# Neptune MCP Server Runtime
 
-This directory contains the deployment configuration for the AWS Labs Amazon Neptune MCP Server as an AgentCore Runtime target behind AgentCore Gateway.
+This directory contains the entrypoint and pinned dependency for the AWS Labs Amazon Neptune MCP Server, which runs on AgentCore Runtime as a target of AgentCore Gateway. The runtime, its IAM role, and the Gateway target are defined in the repository's `template.yaml`.
 
 ## Overview
 
-The Neptune MCP Runtime exposes Neptune Analytics graph tools through MCP. It deploys the official `awslabs.amazon-neptune-mcp-server` package from PyPI without modifications, maintaining the ability to update from the upstream AWS Labs repository.
+The Neptune MCP Runtime exposes Neptune Analytics graph tools through MCP. It runs the official `awslabs.amazon-neptune-mcp-server` package from PyPI without modifications, so it can be updated from the upstream AWS Labs repository.
 
 The Network Operations Agent connects only to AgentCore Gateway. Gateway invokes this runtime as an MCP server target using its execution role and SigV4 authentication; the agent does not hold a Neptune runtime endpoint, OAuth client, or secret.
 
@@ -39,124 +39,17 @@ The Network Operations Agent connects only to AgentCore Gateway. Gateway invokes
         └──────────────┘
 ```
 
-## Prerequisites
-
-Before deploying the Neptune MCP Runtime, ensure you have:
-
-1. **AWS Credentials**: Configured with permissions for:
-   - AgentCore Runtime deployment
-   - ECR repository access
-   - Neptune Analytics access
-   - CloudWatch Logs access
-   - IAM role creation (if auto-creating)
-
-2. **Docker**: Installed and running on your local machine
-
-3. **Python 3.13**: Virtual environment with the project dependencies installed
-
-4. **Neptune Analytics Graph**: Deployed and accessible in the target region
-   - Test environment: us-east-1
-   - Production environment: us-west-2
-
-5. **Python Dependencies**: Install required packages:
-   ```bash
-   source .venv/bin/activate
-   pip install boto3==1.43.54 bedrock-agentcore-starter-toolkit==0.3.0
-   ```
-
-## Configuration
-
-### Environment-Specific Configuration
-
-The deployment supports two environments:
-
-**Test Environment (us-east-1)**:
-- Region: `us-east-1`
-- Runtime Name: `neptune-mcp-runtime-test`
-- Log Level: `INFO`
-- Neptune Graph ID: Set with `NEPTUNE_GRAPH_ID`
-
-**Production Environment (us-west-2)**:
-- Region: `us-west-2`
-- Runtime Name: `neptune-mcp-runtime-prod`
-- Log Level: `ERROR`
-- Neptune Graph ID: Set with `NEPTUNE_GRAPH_ID`
-
-### Set Deployment Configuration
-
-Before deploying, set the Neptune Analytics graph identifier in the environment:
-
-```bash
-export NEPTUNE_GRAPH_ID="g-your-neptune-analytics-graph-id"
-```
-
 ## Deployment
 
-### Deploy to Test Environment
+The runtime is deployed by the SAM template, not from this directory. Follow the Quick Start in the [repository README](../../README.md):
 
-```bash
-# Activate Python 3.13 virtual environment
-source .venv/bin/activate
+1. `agentcore/package_runtimes.py` installs `requirements.txt` for Linux ARM64 (Python 3.13), zips it with `main.py`, and uploads the package to the stack's data bucket.
+2. `sam deploy` with `NeptuneGraphId` and `McpServerCodeKey` set creates:
+   - `NeptuneMcpRuntime`: an AgentCore runtime (MCP protocol, PUBLIC network mode) named `netops_neptune_mcp_<env>`, with `NEPTUNE_GRAPH_ID` and `LOG_LEVEL` environment variables
+   - `NeptuneMcpRuntimeRole`: read-only query access to the one graph, plus CloudWatch Logs, X-Ray and metrics
+   - `NeptuneMcpGatewayTarget`: the Gateway target that calls this runtime
 
-# Configure the target graph without committing its identifier
-export NEPTUNE_GRAPH_ID="g-your-test-graph-id"
-
-# Deploy to test environment
-python agentcore/neptune_mcp_runtime/deploy_neptune_mcp_runtime.py --env test
-
-# Deploy with verbose logging
-python agentcore/neptune_mcp_runtime/deploy_neptune_mcp_runtime.py --env test --verbose
-```
-
-### Deploy to Production Environment
-
-```bash
-# Activate Python 3.13 virtual environment
-source .venv/bin/activate
-
-# Deploy to production environment
-python agentcore/neptune_mcp_runtime/deploy_neptune_mcp_runtime.py --env prod
-```
-
-### Deployment Output
-
-After successful deployment, the script will output:
-
-```
-Deployment Summary:
-  Environment: test
-  Region: ${AWS_REGION}
-  Runtime ARN: ${AGENT_RUNTIME_ARN}
-  Runtime ID: ${AGENT_RUNTIME_ID}
-  Runtime Endpoint: ${AGENT_RUNTIME_ENDPOINT}
-  
-Gateway Configuration:
-  Target type: MCP server
-  Authentication: Gateway IAM role with SigV4
-  Target endpoint: URL-encoded AgentCore Runtime invocation URL
-  
-Logging:
-  CloudWatch Logs: Enabled
-  Log Group: ${AGENT_RUNTIME_LOG_GROUP}
-```
-
-Set the runtime ARN and Lambda ARNs in the Gateway deployment environment before
-registering the target. For a test deployment, set the runtime ARN returned by
-this script, set the Lambda target ARNs, then deploy the Gateway:
-
-```bash
-export NETOPS_TEST_NEPTUNE_MCP_RUNTIME_ARN="<runtime-arn>"
-export NETOPS_TEST_PSR_LOOKUP_LAMBDA_ARN="<psr-lookup-lambda-arn>"
-export NETOPS_TEST_WORKFORCE_ROUTER_LAMBDA_ARN="<workforce-router-lambda-arn>"
-export NETOPS_TEST_POSTCODE_TO_GEO_LAMBDA_ARN="<postcode-lambda-arn>"
-export NETOPS_TEST_WEATHER_FORECAST_LAMBDA_ARN="<weather-lambda-arn>"
-
-python agentcore/deploy_agentcore_gateway.py --env test
-```
-
-Use the corresponding `NETOPS_PROD_*` variables for production. The Gateway
-deployment creates or updates the Neptune MCP Runtime target and waits for it
-to become ready before the Network Operations Agent is deployed.
+The runtime listens for streamable HTTP on port 8000 at `/mcp`, as AgentCore Runtime expects for the MCP protocol.
 
 ## Gateway Authentication
 
@@ -233,7 +126,7 @@ To update to a new version of the AWS Labs Neptune MCP server:
 
 1. **Update `requirements.txt`**:
    ```text
-   awslabs.amazon-neptune-mcp-server==1.2.3
+   awslabs.amazon-neptune-mcp-server==<new version>
    ```
 
 2. **Test Locally**:
@@ -244,10 +137,7 @@ To update to a new version of the AWS Labs Neptune MCP server:
    ./agentcore/neptune_mcp_runtime/run_local.sh
    ```
 
-3. **Redeploy**:
-   ```bash
-   python agentcore/neptune_mcp_runtime/deploy_neptune_mcp_runtime.py --env test
-   ```
+3. **Redeploy**: run `agentcore/package_runtimes.py` again and pass the new `McpServerCodeKey` to `sam deploy` (see the repository README).
 
 4. **Validate**:
    - Confirm Gateway discovers the expected tools
@@ -263,7 +153,7 @@ To update to a new version of the AWS Labs Neptune MCP server:
 **Solutions**:
 - Check CloudWatch logs for errors
 - Verify IAM role has Neptune Analytics permissions
-- Verify Docker image is valid
+- Verify the code package built for Linux ARM64 (rerun `agentcore/package_runtimes.py`)
 - Check NEPTUNE_ENDPOINT environment variable format
 
 ### Gateway Authentication Fails
@@ -321,18 +211,7 @@ MCP Runtime target.
 
 ## Cleanup
 
-Delete test resources when they are no longer needed to avoid ongoing charges:
-
-1. Remove the Neptune MCP Runtime target from AgentCore Gateway, then delete
-   the test runtime using the AgentCore console or control-plane API.
-2. Delete the test Gateway if it is not used by other samples.
-3. Delete or stop the test Neptune Analytics graph after exporting any data
-   that must be retained.
-4. Review the CloudFormation stack's retained S3 data and access-log buckets;
-   remove their contents and buckets only when retention requirements permit.
-
-The sample intentionally retains S3 data buckets to avoid accidental data loss
-during stack deletion.
+`teardown.py` in the repository root deletes the runtime together with the rest of the sample. See the Teardown section of the [repository README](../../README.md).
 
 ## Monitoring
 
@@ -342,11 +221,11 @@ View runtime logs in CloudWatch:
 
 ```bash
 # View logs
-aws logs tail /aws/vendedlogs/bedrock-agentcore/runtime/APPLICATION_LOGS/runtime-abc123 --follow
+aws logs tail /aws/bedrock-agentcore/runtimes/<runtime-id>-DEFAULT --follow
 
 # Filter for errors
 aws logs filter-log-events \
-  --log-group-name /aws/vendedlogs/bedrock-agentcore/runtime/APPLICATION_LOGS/runtime-abc123 \
+  --log-group-name /aws/bedrock-agentcore/runtimes/<runtime-id>-DEFAULT \
   --filter-pattern "ERROR"
 ```
 
@@ -358,22 +237,6 @@ Monitor runtime health:
 - Authentication success/failure rate
 - Runtime availability
 
-## Cost Considerations
-
-### Neptune Analytics Pricing
-- **Graph Storage**: ~$0.10/GB/month
-- **Query Compute**: ~$0.10 per million graph traversals
-
-### AgentCore Runtime Pricing
-- **Runtime Hosting**: Based on compute time and memory
-- **Data Transfer**: Standard AWS data transfer rates
-
-### Cost Optimization
-- Use appropriate log levels (ERROR in prod, INFO in test)
-- Optimize queries to reduce traversals
-- Monitor usage with CloudWatch metrics
-- Delete unused runtimes
-
 ## Support
 
 For issues or questions:
@@ -384,9 +247,8 @@ For issues or questions:
 
 ## Files
 
-- `Dockerfile`: Docker image definition for Neptune MCP server
 - `main.py`: Streamable HTTP runtime entrypoint
+- `requirements.txt`: Pinned Neptune MCP server package
 - `run_local.sh`: Local runtime launcher
 - `test_local_mcp.py`: MCP development test utility
-- `deploy_neptune_mcp_runtime.py`: Deployment script
 - `README.md`: This file

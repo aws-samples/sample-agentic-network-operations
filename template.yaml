@@ -1,11 +1,10 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  North West England Electricity Distribution Network
-  Minimal infrastructure for Neptune Analytics graph data
-
-  NOTE: AgentCore resources such as runtimes and gateway are deployed using their own python scripts -> CFN support for these resources was limited at the time of writing
-  NOTE: review the readme to generate the network graph in csv and the AWS CLI to create and load it into Neptune Analytics, also ensure the psr_register is copied to the appropriate lambda folder and redeployed if you recreate the graph
+  North West England Electricity Distribution Network: Lambda tools, workforce
+  database, Neptune Analytics import resources, and the AgentCore layer (Cognito,
+  Gateway, Neptune MCP Server runtime, and Network Operations Agent runtime).
+  Deploy in two passes; see the README.
 
 Parameters:
   Environment:
@@ -18,10 +17,33 @@ Parameters:
 
   NeptuneGraphId:
     Type: String
-    Description: Neptune Analytics graph identifier (set after creating the graph via CLI)
+    Default: pending
+    Description: >-
+      Neptune Analytics graph identifier. Leave as 'pending' for the first deploy;
+      the AgentCore resources are created once a real graph ID is set.
+
+  AgentCodeKey:
+    Type: String
+    Default: ''
+    Description: S3 key of the packaged Network Operations Agent code in the data bucket (from agentcore/package_runtimes.py)
+
+  McpServerCodeKey:
+    Type: String
+    Default: ''
+    Description: S3 key of the packaged Neptune MCP Server code in the data bucket (from agentcore/package_runtimes.py)
+
+  ModelInferenceProfileId:
+    Type: String
+    Default: global.anthropic.claude-sonnet-5-5
+    AllowedPattern: '^global\..+'
+    Description: Global inference profile the agent uses. Must match model_id in agentcore/network_operations_agent/src/main.py.
 
 Conditions:
   IsProdEnvironment: !Equals [!Ref Environment, prod]
+  HasGraph: !Not [!Equals [!Ref NeptuneGraphId, pending]]
+  HasAgentCode: !Not [!Equals [!Ref AgentCodeKey, '']]
+  HasMcpServerCode: !Not [!Equals [!Ref McpServerCodeKey, '']]
+  DeployAgents: !And [!Condition HasGraph, !Condition HasAgentCode, !Condition HasMcpServerCode]
 
 Resources:
   # ============================================================================
@@ -672,6 +694,645 @@ Resources:
               - s3:GetObject
             Resource: !Sub ${NeptuneDataBucket.Arn}/*
 
+  # ============================================================================
+  # AgentCore layer: Cognito, Neptune MCP Server runtime, Gateway, and agent runtime
+  # Created only after the graph exists and the runtime code has been packaged
+  # (see the README). Until then NeptuneGraphId is 'pending' and these are skipped.
+  # ============================================================================
+
+  # Cognito issues the OAuth token that the agent presents to the Gateway
+  # (machine-to-machine client credentials flow).
+  GatewayUserPool:
+    Type: AWS::Cognito::UserPool
+    Condition: DeployAgents
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-gateway
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      UserPoolTags:
+        Environment: !Ref Environment
+        Project: NorthWestEnglandElectricityNetwork
+
+  GatewayUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Condition: DeployAgents
+    Properties:
+      UserPoolId: !Ref GatewayUserPool
+      Domain: !Sub ${AWS::StackName}-${AWS::AccountId}
+
+  GatewayResourceServer:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Condition: DeployAgents
+    Properties:
+      UserPoolId: !Ref GatewayUserPool
+      Identifier: !Sub ${AWS::StackName}-gateway
+      Name: !Sub ${AWS::StackName}-gateway
+      Scopes:
+        - ScopeName: invoke
+          ScopeDescription: Invoke AgentCore Gateway tools
+
+  GatewayUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: DeployAgents
+    DependsOn: GatewayResourceServer
+    Properties:
+      UserPoolId: !Ref GatewayUserPool
+      ClientName: !Sub ${AWS::StackName}-agent
+      GenerateSecret: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - client_credentials
+      AllowedOAuthScopes:
+        - !Sub ${AWS::StackName}-gateway/invoke
+      SupportedIdentityProviders:
+        - COGNITO
+
+  # Neptune MCP Server (AWS Labs package) on AgentCore Runtime
+  NeptuneMcpRuntimeRole:
+    Type: AWS::IAM::Role
+    Condition: DeployAgents
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*
+      Policies:
+        - PolicyName: NeptuneGraphRead
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - neptune-graph:ExecuteQuery
+                  - neptune-graph:ReadDataViaQuery
+                  - neptune-graph:GetGraph
+                  - neptune-graph:GetGraphSummary
+                Resource: !Sub arn:${AWS::Partition}:neptune-graph:${AWS::Region}:${AWS::AccountId}:graph/${NeptuneGraphId}
+        - PolicyName: RuntimeObservability
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
+              - Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
+              - Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                Resource: '*'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: bedrock-agentcore
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  NeptuneMcpRuntime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Condition: DeployAgents
+    Properties:
+      AgentRuntimeName: !Sub netops_neptune_mcp_${Environment}
+      Description: AWS Labs Neptune MCP Server for the network topology graph
+      RoleArn: !GetAtt NeptuneMcpRuntimeRole.Arn
+      ProtocolConfiguration: MCP
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      AgentRuntimeArtifact:
+        CodeConfiguration:
+          Runtime: PYTHON_3_13
+          EntryPoint:
+            - main.py
+          Code:
+            S3:
+              Bucket: !Ref NeptuneDataBucket
+              Prefix: !Ref McpServerCodeKey
+      EnvironmentVariables:
+        NEPTUNE_GRAPH_ID: !Ref NeptuneGraphId
+        LOG_LEVEL: !If [IsProdEnvironment, ERROR, INFO]
+      Tags:
+        Environment: !Ref Environment
+        Project: NorthWestEnglandElectricityNetwork
+
+  # AgentCore Gateway: one MCP endpoint for the agent, fronting the Lambda tools
+  # and the Neptune MCP Server runtime
+  GatewayRole:
+    Type: AWS::IAM::Role
+    Condition: DeployAgents
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:gateway/*
+      Policies:
+        - PolicyName: GatewayTargetInvocation
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt PSRLookupFunction.Arn
+                  - !GetAtt WorkforceRouterFunction.Arn
+                  - !GetAtt PostcodeToGeoFunction.Arn
+                  - !GetAtt WeatherForecastFunction.Arn
+              - Effect: Allow
+                Action: bedrock-agentcore:InvokeAgentRuntime
+                Resource:
+                  - !GetAtt NeptuneMcpRuntime.AgentRuntimeArn
+                  - !Sub ${NeptuneMcpRuntime.AgentRuntimeArn}/*
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  Gateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Condition: DeployAgents
+    Properties:
+      Name: !Sub ${AWS::StackName}-gateway
+      Description: Network operations tools for the Network Operations Agent
+      RoleArn: !GetAtt GatewayRole.Arn
+      ProtocolType: MCP
+      ProtocolConfiguration:
+        Mcp:
+          SearchType: SEMANTIC
+      AuthorizerType: CUSTOM_JWT
+      AuthorizerConfiguration:
+        CustomJWTAuthorizer:
+          DiscoveryUrl: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${GatewayUserPool}/.well-known/openid-configuration
+          AllowedClients:
+            - !Ref GatewayUserPoolClient
+      Tags:
+        Environment: !Ref Environment
+        Project: NorthWestEnglandElectricityNetwork
+
+  NeptuneMcpGatewayTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Condition: DeployAgents
+    Properties:
+      GatewayIdentifier: !Ref Gateway
+      Name: NeptuneMCPRuntimeTarget
+      Description: Network topology tools served by the Neptune MCP Server runtime.
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+          CredentialProvider:
+            IamCredentialProvider:
+              Service: bedrock-agentcore
+              Region: !Ref AWS::Region
+      MetadataConfiguration:
+        AllowedRequestHeaders:
+          - Mcp-Session-Id
+        AllowedResponseHeaders:
+          - Mcp-Session-Id
+      TargetConfiguration:
+        Mcp:
+          McpServer:
+            # The runtime ARN must be URL-encoded in the invocation endpoint.
+            Endpoint: !Sub
+              - https://bedrock-agentcore.${AWS::Region}.amazonaws.com/runtimes/arn%3A${AWS::Partition}%3Abedrock-agentcore%3A${AWS::Region}%3A${AWS::AccountId}%3Aruntime%2F${RuntimeId}/invocations?qualifier=DEFAULT
+              - RuntimeId: !GetAtt NeptuneMcpRuntime.AgentRuntimeId
+            ListingMode: DEFAULT
+
+  PSRLookupGatewayTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Condition: DeployAgents
+    Properties:
+      GatewayIdentifier: !Ref Gateway
+      Name: PSRLookupTarget
+      CredentialProviderConfigurations:
+      - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt PSRLookupFunction.Arn
+            ToolSchema:
+              InlinePayload:
+              - Name: psr_lookup
+                Description: Check Priority Services Register (PSR) status for UK postcodes in the North West England electricity distribution network. Returns whether each postcode is registered on the PSR (vulnerable customers requiring special assistance during power outages).
+                InputSchema:
+                  Type: object
+                  Description: Parameters for PSR lookup
+                  Properties:
+                    postcodes:
+                      Type: array
+                      Description: Array of UK postcodes to check (e.g., ['M1 1AA', 'L1 8JQ'])
+                      Items:
+                        Type: string
+                  Required:
+                  - postcodes
+                OutputSchema:
+                  Type: object
+                  Description: PSR lookup results
+                  Properties:
+                    statusCode:
+                      Type: integer
+                      Description: HTTP status code
+                    body:
+                      Type: object
+                      Description: Response body containing results or error
+                      Properties:
+                        results:
+                          Type: array
+                          Description: Array of PSR lookup results for each postcode
+                          Items:
+                            Type: object
+                            Properties:
+                              postcode:
+                                Type: string
+                                Description: The postcode that was queried
+                              on_psr:
+                                Type: boolean
+                                Description: Whether the postcode is registered on the PSR
+                            Required:
+                            - postcode
+                            - on_psr
+                        error:
+                          Type: string
+                          Description: Error message
+                  Required:
+                  - statusCode
+                  - body
+  WorkforceRouterGatewayTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Condition: DeployAgents
+    Properties:
+      GatewayIdentifier: !Ref Gateway
+      Name: WorkforceRouterTarget
+      CredentialProviderConfigurations:
+      - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt WorkforceRouterFunction.Arn
+            ToolSchema:
+              InlinePayload:
+              - Name: recommend_engineers
+                Description: Get engineer recommendations for a specific fault type in the electricity distribution network. Use this to find qualified engineers who can respond to network faults.
+                InputSchema:
+                  Type: object
+                  Description: Parameters for engineer recommendation
+                  Properties:
+                    fault_type:
+                      Type: string
+                      Description: Type of fault requiring engineer dispatch
+                    action:
+                      Type: string
+                      Description: Action to perform
+                  Required:
+                  - action
+                  - fault_type
+                OutputSchema:
+                  Type: object
+                  Description: Engineer recommendation results
+                  Properties:
+                    statusCode:
+                      Type: integer
+                      Description: HTTP status code
+                    body:
+                      Type: object
+                      Description: Response body
+                      Properties:
+                        status:
+                          Type: string
+                          Description: Response status
+                        fault_type:
+                          Type: string
+                          Description: The fault type that was queried
+                        required_skill:
+                          Type: string
+                          Description: The primary skill required for this fault type
+                        recommendations:
+                          Type: array
+                          Description: Array of engineer recommendations
+                          Items:
+                            Type: object
+                            Properties:
+                              engineer_id:
+                                Type: integer
+                                Description: Internal engineer ID
+                              employee_id:
+                                Type: string
+                                Description: Employee ID
+                              name:
+                                Type: string
+                                Description: Engineer's full name
+                              skills:
+                                Type: array
+                                Description: Engineer's skills relevant to this fault
+                                Items:
+                                  Type: object
+                                  Properties:
+                                    skill_name:
+                                      Type: string
+                                      Description: Name of the skill
+                                    proficiency_level:
+                                      Type: string
+                                      Description: 'Proficiency level: ''lead engineer'', ''certified'', or ''trainee'''
+                                  Required:
+                                  - skill_name
+                                  - proficiency_level
+                              location:
+                                Type: object
+                                Description: Engineer's current location (optional)
+                                Properties:
+                                  latitude:
+                                    Type: number
+                                    Description: Latitude coordinate
+                                  longitude:
+                                    Type: number
+                                    Description: Longitude coordinate
+                              availability_status:
+                                Type: string
+                                Description: Current availability status (always 'available' in recommendations)
+                            Required:
+                            - engineer_id
+                            - employee_id
+                            - name
+                            - skills
+                            - availability_status
+                        total_available:
+                          Type: integer
+                          Description: Total number of available engineers returned
+                        message:
+                          Type: string
+                          Description: Descriptive message (present when no engineers available or error)
+                        error_type:
+                          Type: string
+                          Description: Error type (present when status is 'error')
+                      Required:
+                      - status
+                  Required:
+                  - statusCode
+                  - body
+              - Name: assign_engineer
+                Description: Assign an available engineer to a fault by updating their status to 'on-job'
+                InputSchema:
+                  Type: object
+                  Description: Parameters for engineer assignment
+                  Properties:
+                    action:
+                      Type: string
+                      Description: Action to perform eg. 'assign_engineer'
+                    engineer_id:
+                      Type: integer
+                      Description: Internal engineer ID from the recommendations list
+                    fault_type:
+                      Type: string
+                      Description: Type of fault the engineer is being assigned to (transformer_failure, cable_fault, overhead_line_fault, circuit_breaker_fault, protection_device_fault, insulator_failure, substation_equipment_fault)
+                  Required:
+                  - action
+                  - engineer_id
+                OutputSchema:
+                  Type: object
+                  Description: Engineer assignment results
+                  Properties:
+                    statusCode:
+                      Type: integer
+                      Description: HTTP status code
+                    body:
+                      Type: object
+                      Description: Response body
+                      Properties:
+                        status:
+                          Type: string
+                          Description: 'Response status: ''success'' or ''error'''
+                        engineer_id:
+                          Type: integer
+                          Description: Internal engineer ID (present on success)
+                        employee_id:
+                          Type: string
+                          Description: Employee ID (present on success)
+                        name:
+                          Type: string
+                          Description: Engineer's full name (present on success)
+                        previous_status:
+                          Type: string
+                          Description: Previous availability status (present on success)
+                        new_status:
+                          Type: string
+                          Description: New availability status (present on success)
+                        updated_at:
+                          Type: string
+                          Description: Timestamp when status was updated (present on success)
+                        error_type:
+                          Type: string
+                          Description: Error type (present when status is 'error')
+                        message:
+                          Type: string
+                          Description: Descriptive error message (present when status is 'error')
+                      Required:
+                      - status
+                  Required:
+                  - statusCode
+                  - body
+  PostcodeToGeoGatewayTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Condition: DeployAgents
+    Properties:
+      GatewayIdentifier: !Ref Gateway
+      Name: PostcodeToGeoTarget
+      CredentialProviderConfigurations:
+      - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt PostcodeToGeoFunction.Arn
+            ToolSchema:
+              InlinePayload:
+              - Name: convert_postcode_to_latitude_and_longitude
+                Description: Convert a UK postcode to geographic coordinates (latitude/longitude) and location information. Use this to get coordinates needed for weather forecasting or location-based queries.
+                InputSchema:
+                  Type: object
+                  Description: Parameters for retrieving the latitude and longitude of a given postcode
+                  Properties:
+                    postcode:
+                      Type: string
+                      Description: UK postcode to convert (e.g., 'SW1A 1AA', 'M1 1AA')
+                  Required:
+                  - postcode
+                OutputSchema:
+                  Type: object
+                  Description: Postcode geocoding results
+                  Properties:
+                    statusCode:
+                      Type: integer
+                      Description: HTTP status code (200 for success, 400 for bad request, 404 for not found, 500 for error)
+                    body:
+                      Type: string
+                      Description: JSON string containing the response data or error message
+                  Required:
+                  - statusCode
+                  - body
+  WeatherForecastGatewayTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Condition: DeployAgents
+    Properties:
+      GatewayIdentifier: !Ref Gateway
+      Name: WeatherForecastTarget
+      CredentialProviderConfigurations:
+      - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt WeatherForecastFunction.Arn
+            ToolSchema:
+              InlinePayload:
+              - Name: get_forecast_at_latlong
+                Description: Get the 7 day weather forecast for the given latitude and longitude to see if any adverse weather conditions are predicted in the area.
+                InputSchema:
+                  Type: object
+                  Properties:
+                    latitude:
+                      Type: number
+                      Description: The latitude to use for obtaining the weather forecast in a specific location e.g. 81.5074
+                    longitude:
+                      Type: number
+                      Description: The longitude to use for obtaining the weather forecast in a specific location e.g. -0.1278
+                  Required:
+                  - latitude
+                  - longitude
+                  Description: Parameters for retrieving the weather forecast at a given latitude and longitude.
+
+  # Network Operations Agent (Strands) on AgentCore Runtime
+  AgentRuntimeRole:
+    Type: AWS::IAM::Role
+    Condition: DeployAgents
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*
+      Policies:
+        - PolicyName: FoundationModelInvocation
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Scoped to the model the agent uses (src/main.py). The global inference
+              # profile can route to the model in any Region, so the foundation model
+              # ARN uses a Region wildcard.
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelInferenceProfileId}
+                  - !Sub
+                    - arn:${AWS::Partition}:bedrock:*::foundation-model/${ModelId}
+                    - ModelId: !Select [1, !Split ['global.', !Ref ModelInferenceProfileId]]
+        - PolicyName: GatewayAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # The agent reads the Gateway's authorizer settings and the Cognito
+              # client secret, then requests an OAuth token for the Gateway.
+              - Effect: Allow
+                Action: bedrock-agentcore:GetGateway
+                Resource: !GetAtt Gateway.GatewayArn
+              - Effect: Allow
+                Action: cognito-idp:DescribeUserPoolClient
+                Resource: !GetAtt GatewayUserPool.Arn
+        - PolicyName: RuntimeObservability
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
+              - Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
+              - Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                Resource: '*'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: bedrock-agentcore
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  AgentRuntime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Condition: DeployAgents
+    DependsOn:
+      - NeptuneMcpGatewayTarget
+      - PSRLookupGatewayTarget
+      - WorkforceRouterGatewayTarget
+      - PostcodeToGeoGatewayTarget
+      - WeatherForecastGatewayTarget
+    Properties:
+      AgentRuntimeName: !Sub netops_agent_${Environment}
+      Description: Network Operations Agent (Strands) for electricity network decision support
+      RoleArn: !GetAtt AgentRuntimeRole.Arn
+      ProtocolConfiguration: HTTP
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      AgentRuntimeArtifact:
+        CodeConfiguration:
+          Runtime: PYTHON_3_13
+          EntryPoint:
+            - opentelemetry-instrument
+            - main.py
+          Code:
+            S3:
+              Bucket: !Ref NeptuneDataBucket
+              Prefix: !Ref AgentCodeKey
+      EnvironmentVariables:
+        NETOPS_ENV: !Ref Environment
+        AGENTCORE_GATEWAY_ID: !GetAtt Gateway.GatewayIdentifier
+        AGENTCORE_GATEWAY_ENDPOINT: !GetAtt Gateway.GatewayUrl
+        OTEL_RESOURCE_ATTRIBUTES: service.name=network-operations-agent
+        OTEL_PYTHON_DISABLED_INSTRUMENTATIONS: httpx
+      Tags:
+        Environment: !Ref Environment
+        Project: NorthWestEnglandElectricityNetwork
+
 Outputs:
   # ============================================================================
   # Workforce Management System Outputs
@@ -824,3 +1485,24 @@ Outputs:
     Value: !Ref WeatherForecastFunction
     Export:
       Name: !Sub ${AWS::StackName}-WeatherForecastFunctionName
+
+  # AgentCore outputs (present after the second deploy)
+  AgentRuntimeArn:
+    Condition: DeployAgents
+    Description: ARN of the Network Operations Agent runtime (pass to aws bedrock-agentcore invoke-agent-runtime)
+    Value: !GetAtt AgentRuntime.AgentRuntimeArn
+
+  NeptuneMcpRuntimeArn:
+    Condition: DeployAgents
+    Description: ARN of the Neptune MCP Server runtime
+    Value: !GetAtt NeptuneMcpRuntime.AgentRuntimeArn
+
+  GatewayUrl:
+    Condition: DeployAgents
+    Description: AgentCore Gateway MCP endpoint
+    Value: !GetAtt Gateway.GatewayUrl
+
+  GatewayId:
+    Condition: DeployAgents
+    Description: AgentCore Gateway identifier
+    Value: !GetAtt Gateway.GatewayIdentifier

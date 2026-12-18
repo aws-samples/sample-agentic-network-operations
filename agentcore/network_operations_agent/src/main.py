@@ -1,7 +1,8 @@
 """
 Network Operations Agent
 
-Local start with "agentcore dev"
+Deployed to AgentCore Runtime by the SAM template (see the repository README).
+Run locally against a deployed Gateway with test_local.py.
 
 A Strands-based AI agent for electricity distribution network operations decision support.
 This agent integrates with AgentCore Gateway to provide intelligent operational

@@ -2,24 +2,24 @@
 """
 Teardown script for the Agentic Network Operations sample.
 
-Deletes every AWS resource that the deployment steps in README.md create, in
-dependency order, for ONE environment in ONE region:
+Deletes every AWS resource that the deployment steps in README.md create, for ONE
+environment in ONE region:
 
-  1. AgentCore Runtimes     network_operations_agent_<env>, neptune_mcp_runtime_<env>
-  2. AgentCore Gateway      netops-gateway-<env>, its targets, Cognito user pool and domain
-  3. Runtime build assets   ECR repositories, CodeBuild projects, CodeBuild/runtime IAM roles,
-                            this agent's source uploads in the AgentCore CodeBuild S3 bucket
-  4. Neptune Analytics      the graph (deletion protection is switched off first)
-  5. SAM stack              Lambdas, Aurora workforce DB, secret, IAM roles, VPC ...
-  6. Retained resources     the two S3 buckets (all versions), the KMS key (7 day deletion
-                            window, the minimum), leftover Lambda log groups
+  1. Neptune Analytics      the graph (deletion protection is switched off first,
+                            no snapshot is taken)
+  2. SAM stack              Lambdas, Aurora workforce DB, secret, VPC, Cognito, the
+                            AgentCore runtimes, Gateway and targets, and all IAM roles
+  3. Retained resources     the two S3 buckets (all versions, including the packaged
+                            runtime code), the KMS key (7 day deletion window, the
+                            minimum), and the Lambda and AgentCore runtime log groups
 
-Resources that other deployments in the same account may share are NOT deleted:
-  - the SAM managed artifact stack (aws-sam-cli-managed-default)
-  - the managed IAM policy BedrockAgentCoreGatewayStarterFullAccess
-  - the AgentCore CodeBuild source bucket, unless it is empty after cleanup
-  - the legacy shared role AgentCoreGatewayExecutionRole (created by older versions of
-    deploy_agentcore_gateway.py), unless --delete-shared-gateway-role is given
+Resources that other deployments in the same account may share are NOT deleted,
+such as the SAM managed artifact stack (aws-sam-cli-managed-default).
+
+Deployments made before the sample moved its AgentCore resources into the SAM
+template used the AgentCore starter toolkit deploy scripts. Pass --legacy-toolkit to
+also remove what those scripts created (runtimes, Gateway, Cognito user pool, ECR
+repositories, CodeBuild projects and their IAM roles).
 
 The script is idempotent: run it again if a step fails or times out. Always
 start with --dry-run.
@@ -29,17 +29,16 @@ USAGE:
     python teardown.py --region us-east-2
     python teardown.py --region us-east-2 --graph-id g-abc123 --stack-name my-stack
 
-The region defaults to NETOPS_REGION, then to the environment default
-(test: us-east-1, prod: us-west-2). The graph defaults to NEPTUNE_GRAPH_ID, then
-to a graph named nw-england-electricity-network or
+The region defaults to AWS_REGION, then to the environment default (test:
+us-east-1, prod: us-west-2). The graph defaults to NEPTUNE_GRAPH_ID, then to a
+graph named nw-england-electricity-network or
 nw-england-electricity-distribution-network.
 
 Prod: the SAM template retains the prod database, protects it from deletion and
 keeps the KMS key. --env prod therefore also needs --force.
 
-Required permissions: broad (IAM, S3, ECR, CodeBuild, Cognito, CloudFormation,
-Neptune Analytics, AgentCore, KMS, RDS, Logs). Run it with the credentials you
-deployed with.
+Required permissions: broad (IAM, S3, CloudFormation, Neptune Analytics,
+AgentCore, Cognito, KMS, RDS, Logs). Run it with the credentials you deployed with.
 """
 
 import argparse
@@ -91,6 +90,10 @@ class Teardown:
         self.iam = self.session.client("iam")
         self.failures: List[str] = []
 
+        self.legacy_toolkit: bool = args.legacy_toolkit
+        # Runtime names created by the SAM template.
+        self.stack_runtime_names = [f"netops_agent_{self.env}", f"netops_neptune_mcp_{self.env}"]
+        # Runtime and Gateway names created by the earlier starter toolkit deploy scripts.
         self.agent_names = [
             f"network_operations_agent_{self.env}",
             f"neptune_mcp_runtime_{self.env}",
@@ -441,6 +444,9 @@ class Teardown:
                 lambda key_id=key_id: kms.schedule_key_deletion(KeyId=key_id, PendingWindowInDays=7),
             )
         self.run_log_group_delete(f"/aws/lambda/{self.stack_name}-")
+        # AgentCore creates the runtime log groups itself, outside the stack.
+        for name in self.stack_runtime_names:
+            self.run_log_group_delete(f"/aws/bedrock-agentcore/runtimes/{name}-")
 
     def delete_s3_prefix(self, bucket: str, prefix: str) -> None:
         s3 = self.client("s3")
@@ -487,9 +493,11 @@ class Teardown:
 
         # The SAM stack is read first so retained resources are known even when
         # an earlier step fails.
-        self.delete_runtimes()
-        self.delete_gateway()
-        self.delete_runtime_build_assets()
+        if self.legacy_toolkit:
+            log.info("== Legacy starter toolkit resources")
+            self.delete_runtimes()
+            self.delete_gateway()
+            self.delete_runtime_build_assets()
         self.delete_graph()
         self.delete_stack()
         self.delete_retained_resources()
@@ -510,19 +518,24 @@ def parse_arguments() -> argparse.Namespace:
         epilog=__doc__,
     )
     parser.add_argument("--env", choices=["test", "prod"], default="test", help="Environment to delete (default: test)")
-    parser.add_argument("--region", help="AWS region (default: NETOPS_REGION, else the environment default)")
+    parser.add_argument("--region", help="AWS region (default: AWS_REGION, else the environment default)")
     parser.add_argument("--stack-name", default=DEFAULT_STACK_NAME, help=f"SAM stack name (default: {DEFAULT_STACK_NAME})")
     parser.add_argument("--graph-id", default=os.getenv("NEPTUNE_GRAPH_ID"), help="Neptune Analytics graph id (default: NEPTUNE_GRAPH_ID)")
     parser.add_argument("--dry-run", action="store_true", help="List what would be deleted without deleting anything")
     parser.add_argument("--yes", "-y", action="store_true", help="Do not ask for confirmation")
     parser.add_argument("--force", action="store_true", help="Required for --env prod (deletes the protected database and KMS key)")
     parser.add_argument(
+        "--legacy-toolkit",
+        action="store_true",
+        help="Also delete resources created by the earlier starter toolkit deploy scripts",
+    )
+    parser.add_argument(
         "--delete-shared-gateway-role",
         action="store_true",
-        help=f"Also delete the legacy account-wide role {LEGACY_SHARED_GATEWAY_ROLE}",
+        help=f"With --legacy-toolkit, also delete the account-wide role {LEGACY_SHARED_GATEWAY_ROLE}",
     )
     args = parser.parse_args()
-    args.region = args.region or os.getenv("NETOPS_REGION") or DEFAULT_REGIONS[args.env]
+    args.region = args.region or os.getenv("AWS_REGION") or DEFAULT_REGIONS[args.env]
     return args
 
 
