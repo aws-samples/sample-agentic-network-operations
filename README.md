@@ -202,12 +202,35 @@ Grid Supply Points: 3
 
 ## Quick Start
 
-Everything is deployed with the AWS SAM CLI and the AWS CLI from the repository root. You need:
+Everything is deployed with the AWS SAM CLI and the AWS CLI from the repository root.
 
-- AWS CLI v2 and AWS SAM CLI, configured with credentials for the target account
-- Python 3.13 with `boto3` (`pip install -r requirements.txt`), and [uv](https://docs.astral.sh/uv/) (used to package the AgentCore runtimes)
-- A recent AWS CLI v2 release that includes the `bedrock-agentcore` commands (tested with 2.31)
-- Access to the Claude Sonnet 5.5 global inference profile (`global.anthropic.claude-sonnet-5-5`) in Amazon Bedrock
+### Setup
+
+Install these tools first. The versions are the ones this guide was tested with; older versions may lack commands or options the steps use.
+
+| Tool | Version | Used for |
+|---|---|---|
+| [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) | 2.31.14 or later | Graph import, stack outputs, and `aws bedrock-agentcore invoke-agent-runtime` (older releases don't have the `bedrock-agentcore` commands) |
+| [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html) | 1.144.0 or later | Building and deploying `template.yaml` |
+| [Python](https://www.python.org/downloads/) | 3.13 | The setup and teardown scripts, and `sam build` for the Python 3.13 Lambda functions |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) | 0.10.6 or later | Packaging the AgentCore runtimes for Linux ARM64 |
+
+Check the installed versions, then install the Python dependency (`boto3`) for the scripts:
+
+```bash
+aws --version
+sam --version
+python3 --version
+uv --version
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Configure AWS credentials for the target account (for example with `aws configure`), and confirm that the account can use the Claude Sonnet 5.5 global inference profile (`global.anthropic.claude-sonnet-5-5`) in Amazon Bedrock. Accounts using Anthropic models for the first time may need to submit use case details in the Amazon Bedrock console.
+
+Run the remaining steps from the repository root with the virtual environment active.
 
 The commands below use us-east-1. To use another Region, change `--region` (and `REGION`) in every command. Check that [AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-regions.html) and Neptune Analytics are available there.
 
