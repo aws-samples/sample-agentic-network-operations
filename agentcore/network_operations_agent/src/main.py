@@ -20,6 +20,7 @@ CAPABILITIES:
 - Multi-step reasoning with tool orchestration
 """
 
+import asyncio
 import os
 import json
 import logging
@@ -542,7 +543,9 @@ class NetworkOperationsAgent:
                 model_id="global.anthropic.claude-sonnet-5-5",
                 region_name=config.aws_region,
                 # Claude 5.x models reject the temperature parameter, so it is not set.
-                max_tokens=10000,
+                # Multi-tool questions (for example the PSR backfeed analysis) write long
+                # tool calls and answers; a smaller limit ends them with MaxTokensReachedException.
+                max_tokens=32000,
                 streaming=True  # Enable streaming for intermediate responses
             )
             log.info("✅ Bedrock model created with streaming enabled")
@@ -664,6 +667,36 @@ def get_or_create_agent() -> NetworkOperationsAgent:
     return _agent_instance
 
 
+HEARTBEAT_SECONDS = 15
+
+
+async def with_heartbeat(stream, interval: float = HEARTBEAT_SECONDS):
+    """
+    Wrap an async iterator so a marker is yielded whenever it is quiet for `interval` seconds.
+
+    While the model writes a long tool call the agent produces no text, and clients
+    such as the AWS CLI (60 second read timeout) would give up on the silent
+    connection. Yields (False, item) for stream items and (True, None) as a heartbeat.
+    """
+    iterator = stream.__aiter__()
+    pending = asyncio.ensure_future(iterator.__anext__())
+    try:
+        while True:
+            done, _ = await asyncio.wait({pending}, timeout=interval)
+            if not done:
+                yield True, None
+                continue
+            try:
+                item = pending.result()
+            except StopAsyncIteration:
+                return
+            yield False, item
+            pending = asyncio.ensure_future(iterator.__anext__())
+    finally:
+        if not pending.done():
+            pending.cancel()
+
+
 @app.entrypoint
 async def invoke(payload, context):
     """
@@ -734,7 +767,16 @@ async def invoke(payload, context):
 
             # Stream agent responses
             response_chunks = []
-            async for chunk in agent.query_stream(question):
+            async for is_heartbeat, chunk in with_heartbeat(agent.query_stream(question)):
+                if is_heartbeat:
+                    # Keep the connection active while the model is working silently.
+                    yield json.dumps({
+                        "session_id": session_id,
+                        "type": "heartbeat",
+                        "status": "processing",
+                        "timestamp": datetime.now().isoformat()
+                    }, indent=2) + "\n"
+                    continue
                 chunk_response = {
                     "session_id": session_id,
                     "type": "chunk",

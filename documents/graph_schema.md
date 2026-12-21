@@ -185,8 +185,9 @@ LIMIT 1
 
 ### Calculate total load on a secondary substation
 ```
-MATCH (ss:SecondarySubstation {id: 'SS001'})<-[:CONNECTS]-(property:Property)
-RETURN ss.id AS substation, SUM(property.peak_demand_kw) AS total_load_kw
+MATCH (ss:SecondarySubstation)-[:CONNECTS]->(property:Property)
+WHERE id(ss) = 'SS001'
+RETURN id(ss) AS substation, SUM(property.peak_demand_kw) AS total_load_kw
 ```
 
 ### Find properties with smart meters in a postcode area

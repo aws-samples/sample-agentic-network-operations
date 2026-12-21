@@ -147,6 +147,29 @@ def test_agent_model_permission_matches_agent_model():
     assert TEMPLATE["Parameters"]["ModelInferenceProfileId"]["Default"] == model_id
 
 
+def test_heartbeat_wrapper_keeps_quiet_streams_alive():
+    import asyncio
+
+    async def quiet_stream():
+        yield "first"
+        await asyncio.sleep(0.35)  # the model is writing a long tool call
+        yield "second"
+
+    async def collect():
+        return [event async for event in agent_main.with_heartbeat(quiet_stream(), interval=0.1)]
+
+    events = asyncio.run(collect())
+    items = [item for is_heartbeat, item in events if not is_heartbeat]
+    heartbeats = [event for event in events if event[0]]
+
+    assert items == ["first", "second"]
+    assert len(heartbeats) >= 2
+
+
+def test_agent_token_limit_allows_long_multi_tool_answers():
+    assert "max_tokens=32000" in AGENT_MAIN_PATH.read_text()
+
+
 def test_gateway_uses_cognito_client_credentials():
     gateway = RESOURCES["Gateway"]["Properties"]
     client = RESOURCES["GatewayUserPoolClient"]["Properties"]

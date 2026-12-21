@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import boto3
+from botocore.config import Config
 from flask import Flask, render_template, request, Response, stream_with_context
 
 app = Flask(__name__)
@@ -9,7 +10,12 @@ logger = logging.getLogger(__name__)
 
 # Initialize the Bedrock AgentCore clients
 REGION = os.environ.get('AWS_REGION', 'us-east-1')
-agent_core_client = boto3.client('bedrock-agentcore', region_name=REGION)
+# Multi-tool questions can take a couple of minutes; the default read timeout is 60 seconds.
+agent_core_client = boto3.client(
+    'bedrock-agentcore',
+    region_name=REGION,
+    config=Config(read_timeout=600),
+)
 agent_core_control_client = boto3.client(
     'bedrock-agentcore-control',
     region_name=REGION,

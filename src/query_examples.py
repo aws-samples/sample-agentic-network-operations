@@ -150,8 +150,8 @@ def query_properties_by_secondary_substation(
     """Find properties connected to a secondary substation."""
     return helper.execute_query(
         """
-        MATCH (substation:SecondarySubstation {id: $substation_id})
-              <-[:CONNECTS]-(property:Property)
+        MATCH (substation:SecondarySubstation)-[:CONNECTS]->(property:Property)
+        WHERE id(substation) = $substation_id
         RETURN property.uprn AS uprn,
                property.address_city AS city,
                property.postcode AS postcode,
@@ -230,9 +230,9 @@ def query_total_load_secondary_substation(
     """Calculate the total connected load for a secondary substation."""
     return helper.execute_query(
         """
-        MATCH (substation:SecondarySubstation {id: $substation_id})
-              <-[:CONNECTS]-(property:Property)
-        RETURN substation.id AS substation_id,
+        MATCH (substation:SecondarySubstation)-[:CONNECTS]->(property:Property)
+        WHERE id(substation) = $substation_id
+        RETURN id(substation) AS substation_id,
                substation.name AS substation_name,
                count(property) AS property_count,
                sum(property.peak_demand_kw) AS total_load_kw,
@@ -250,11 +250,11 @@ def query_high_load_secondary_substations(
     """Find the secondary substations with the highest connected load."""
     return helper.execute_query(
         """
-        MATCH (substation:SecondarySubstation)<-[:CONNECTS]-(property:Property)
+        MATCH (substation:SecondarySubstation)-[:CONNECTS]->(property:Property)
         WITH substation,
              sum(property.peak_demand_kw) AS total_load_kw,
              count(property) AS property_count
-        RETURN substation.id AS substation_id,
+        RETURN id(substation) AS substation_id,
                substation.name AS substation_name,
                substation.location AS location,
                substation.transformer_capacity_kva AS capacity_kva,
@@ -278,10 +278,11 @@ def query_path_gsp_to_property(
     """Trace a supply path from a Grid Supply Point to a property."""
     return helper.execute_query(
         """
-        MATCH path = (gsp:GridSupplyPoint {id: $gsp_id})
+        MATCH path = (gsp:GridSupplyPoint)
               -[:FEEDS]->(:PrimarySubstation)
               -[:SUPPLIES*1..4]->(:SecondarySubstation)
-              <-[:CONNECTS]-(property:Property {uprn: $uprn})
+              -[:CONNECTS]->(property:Property {uprn: $uprn})
+        WHERE id(gsp) = $gsp_id
         RETURN path
         LIMIT 1
         """,
