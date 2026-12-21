@@ -128,7 +128,7 @@ RETURN p
 
 **Natural Language**: "Show me all properties connected to Deansgate Substation"
 ```cypher
-MATCH (ss:SecondarySubstation {name: 'Deansgate Substation'})<-[:CONNECTS]-(p:Property)
+MATCH (ss:SecondarySubstation {name: 'Deansgate Substation'})-[:CONNECTS]->(p:Property)
 RETURN p
 ```
 
@@ -147,7 +147,7 @@ RETURN path
 
 **Natural Language**: "List all substations that feed properties in Carlisle"
 ```cypher
-MATCH (ss:SecondarySubstation)<-[:CONNECTS]-(p:Property)
+MATCH (ss:SecondarySubstation)-[:CONNECTS]->(p:Property)
 WHERE p.address_city = 'Carlisle'
 RETURN DISTINCT ss
 ```
@@ -157,7 +157,7 @@ RETURN DISTINCT ss
 **Natural Language**: "What's the total electricity demand on Salford Quays Primary substation?"
 ```cypher
 MATCH (ps:PrimarySubstation {name: 'Salford Quays Primary'})-[:SUPPLIES*1..2]->(ss:SecondarySubstation)
-      <-[:CONNECTS]-(p:Property)
+      -[:CONNECTS]->(p:Property)
 RETURN ps.name AS substation, 
        SUM(p.peak_demand_kw) AS total_load_kw,
        ps.capacity_mva * 1000 AS capacity_kw
@@ -165,7 +165,7 @@ RETURN ps.name AS substation,
 
 **Natural Language**: "Find secondary substations with load over 500 kW"
 ```cypher
-MATCH (ss:SecondarySubstation)<-[:CONNECTS]-(p:Property)
+MATCH (ss:SecondarySubstation)-[:CONNECTS]->(p:Property)
 WITH ss, SUM(p.peak_demand_kw) AS total_load
 WHERE total_load > 500
 RETURN ss.name, ss.location, total_load
@@ -305,7 +305,7 @@ RETURN end
 **Example Variations:**
 ```cypher
 -- Direct connection
-MATCH (ss:SecondarySubstation)<-[:CONNECTS]-(p:Property)
+MATCH (ss:SecondarySubstation)-[:CONNECTS]->(p:Property)
 
 -- Multi-hop traversal
 MATCH (gsp:GridSupplyPoint)-[:FEEDS|SUPPLIES*1..3]->(p:Property)
@@ -719,7 +719,7 @@ When generating queries, AI agents should understand:
 3. **Specify Relationship Types**
    ```cypher
    -- Good
-   MATCH (ss:SecondarySubstation)<-[:CONNECTS]-(p:Property)
+   MATCH (ss:SecondarySubstation)-[:CONNECTS]->(p:Property)
    
    -- Avoid
    MATCH (ss:SecondarySubstation)<-[]-(p:Property)
@@ -824,7 +824,7 @@ RETURN COUNT(p) AS smart_meter_houses
 
 **AI Agent Response**:
 ```cypher
-MATCH (ss:SecondarySubstation)<-[:CONNECTS]-(p:Property)
+MATCH (ss:SecondarySubstation)-[:CONNECTS]->(p:Property)
 WHERE p.address_city = 'Liverpool'
 RETURN ss.name AS substation, 
        SUM(p.peak_demand_kw) AS total_load_kw

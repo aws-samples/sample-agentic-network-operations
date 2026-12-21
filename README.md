@@ -256,13 +256,16 @@ sam deploy --region "$REGION" --stack-name "$STACK" \
 
 IAM role names include the stack name, so use a different stack name for each deployment in the same account and Region.
 
-### 2. Generate and Export Data (optional)
+### 2. Generate and Export Data (optional, skip for the demo)
 
-The repository already includes the CSV files in `neptune_csv/`. To regenerate them:
+The repository already includes the network CSV files in `neptune_csv/` and a matching Priority Services Register in `src/lambda_psr_lookup_tool/psr_register.json`, so you can skip this step and use them as they are.
+
+The generator has no fixed random seed, so running it creates a different network and a different `psr_register/psr_register.json`. If you regenerate the data, copy the new register to `src/lambda_psr_lookup_tool/psr_register.json` and redeploy the stack, otherwise the PSR tool looks up postcodes that are not in your graph and the example answers change.
 
 ```bash
 python src/generate_network_data.py
 python src/export_network_to_csv.py --input network_data.json --output-dir neptune_csv
+cp psr_register/psr_register.json src/lambda_psr_lookup_tool/psr_register.json
 ```
 
 ### 3. Create the Neptune Analytics Graph
@@ -326,17 +329,32 @@ Each deploy takes several minutes. The second one waits for both runtimes to bec
 ### 7. Ask the Agent a Question
 
 ```bash
+export SESSION_ID="$(uuidgen)-netops-session"   # reuse this value to ask follow-up questions in the same conversation
+
 aws bedrock-agentcore invoke-agent-runtime \
   --region "$REGION" \
   --agent-runtime-arn "$(stack_output AgentRuntimeArn)" \
-  --runtime-session-id "$(uuidgen)-netops-session" \
+  --runtime-session-id "$SESSION_ID" \
   --cli-binary-format raw-in-base64-out \
+  --cli-read-timeout 0 \
   --payload '{"prompt":"Which primary substations are fed from the grid supply point in Cumbria?"}' \
   response.txt
-cat response.txt
 ```
 
-The agent streams its progress, and the last event in `response.txt` holds the full answer. For a chat interface, run the local web UI in `src/frontend` with `AWS_REGION="$REGION"` and `AGENT_RUNTIME_ARN="$(stack_output AgentRuntimeArn)"` set (see [src/frontend/README.md](src/frontend/README.md)).
+The command itself prints only the session ID and a status code. The agent's answer is streamed into `response.txt`, one event per `data:` line, and the last event holds the full answer. Print it with:
+
+```bash
+python3 -c "import json; e = [json.loads(json.loads(l[6:])) for l in open('response.txt') if l.startswith('data: ')][-1]; print(e.get('response') or e)"
+```
+
+A few things to know:
+
+- **Multi-tool questions take a minute or two.** The agent can be quiet for a minute while the model writes a tool call, and the AWS CLI gives up after 60 seconds by default. `--cli-read-timeout 0` removes that limit, and the agent also sends a heartbeat event every 15 seconds.
+- **Quotes in questions.** A question with an apostrophe, such as "Will next week's weather forecast impact any substations in the North West?", cannot go inside the single quotes of the example. Use double quotes and escape the inner ones: `--payload "{\"prompt\":\"Will next week's weather ...\"}"`.
+- **Follow-up questions** need the same `--runtime-session-id`. A new ID starts a new conversation.
+- **Answers vary** between runs because the agent writes its own queries, so wording and numbers can differ slightly from the examples above.
+
+For a chat interface, run the local web UI in `src/frontend` with `AWS_REGION="$REGION"` and `AGENT_RUNTIME_ARN="$(stack_output AgentRuntimeArn)"` set (see [src/frontend/README.md](src/frontend/README.md)).
 
 ### 8. Query the Graph Directly (optional)
 
@@ -441,8 +459,9 @@ WHERE p.address_city = 'Manchester'
 RETURN p
 
 -- Calculate total load on a substation
-MATCH (ss:SecondarySubstation {id: 'SS001'})<-[:CONNECTS]-(p:Property)
-RETURN ss.id AS substation, SUM(p.peak_demand_kw) AS total_load_kw
+MATCH (ss:SecondarySubstation)-[:CONNECTS]->(p:Property)
+WHERE id(ss) = 'SS001'
+RETURN id(ss) AS substation, SUM(p.peak_demand_kw) AS total_load_kw
 
 -- Find path from grid to a specific property
 MATCH path = (gsp:GridSupplyPoint)-[*]->(p:Property {uprn: '100012345678'})
