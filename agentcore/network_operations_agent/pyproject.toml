@@ -13,7 +13,7 @@ dependencies = [
     "boto3==1.43.54",
     "httpx==0.28.1",
     "mcp==1.30.0",
-    "python-dotenv==1.2.1",
+    "python-dotenv==1.2.2",
     "strands-agents[otel]==1.25.0",
     "strands-agents-tools==0.2.20",
     "requests==2.33.0",
